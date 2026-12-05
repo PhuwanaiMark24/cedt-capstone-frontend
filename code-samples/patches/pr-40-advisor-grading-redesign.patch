@@ -1,0 +1,4182 @@
+From b142f003d83ddc75dcc7288b7d9d42fb0ea3a30a Mon Sep 17 00:00:00 2001
+From: Phuwanai Mark
+Date: Mon, 30 Nov 2026 23:24:23 +0700
+Subject: [PATCH] feat: advisor My Projects, Waiting for you overview,
+ milestone cards and grading status (tickets 1, 9, N2)
+
+---
+ src/app/(admin)/admin/grading/page.tsx        |  31 +-
+ src/app/(admin)/admin/projects/page.tsx       |   6 +
+ .../milestones/[milestoneId]/page.tsx         |  60 +-
+ src/app/(main)/manage/projects/page.tsx       | 150 +++-
+ .../periods/[projectId]/GET.ts                |   8 +-
+ .../update/[updateId]/comment/GET.ts          |   1 +
+ .../biweekly-grading/BiWeeklyGradingTab.tsx   |  42 +-
+ .../AdminGradingCompleteness.tsx              |  99 +++
+ .../grading-status/GradingStatusMatrix.tsx    | 835 ++++++++++++++++++
+ .../grading-status/useGradingStatus.ts        | 166 ++++
+ src/components/milestones/FeedbackForm.tsx    | 271 ++++--
+ .../milestones/MilestoneTimeline.tsx          |  87 +-
+ .../milestones/MilestoneUpdateFeedback.tsx    | 291 +++---
+ .../projects/AdvisorProjectView.tsx           |  97 +-
+ .../projects/MilestoneProgressCards.tsx       | 114 +++
+ .../projects/ProjectOverviewTable.tsx         | 521 ++++++++---
+ .../projects/ProjectWaitingForYou.tsx         | 620 +++++++++++++
+ .../milestones/deleteMilestoneFeedback.ts     |  25 +
+ .../milestones/getMilestoneUpdateComments.ts  |   1 +
+ 19 files changed, 2859 insertions(+), 566 deletions(-)
+ create mode 100644 src/components/grading-status/AdminGradingCompleteness.tsx
+ create mode 100644 src/components/grading-status/GradingStatusMatrix.tsx
+ create mode 100644 src/components/grading-status/useGradingStatus.ts
+ create mode 100644 src/components/projects/MilestoneProgressCards.tsx
+ create mode 100644 src/components/projects/ProjectWaitingForYou.tsx
+ create mode 100644 src/utils/api/functions/mutate/milestones/deleteMilestoneFeedback.ts
+
+diff --git a/src/app/(admin)/admin/grading/page.tsx b/src/app/(admin)/admin/grading/page.tsx
+index ce0d6d7..058d327 100644
+--- a/src/app/(admin)/admin/grading/page.tsx
++++ b/src/app/(admin)/admin/grading/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { AdminGradingCompleteness } from "@/components/grading-status/AdminGradingCompleteness";
+ import { Badge } from "@/components/ui/shadcn/badge";
+ import { Button } from "@/components/ui/shadcn/button";
+ import {
+@@ -52,6 +53,7 @@ import {
+   BookOpenIcon,
+   CalendarIcon,
+   CheckCircleIcon,
++  ClipboardCheckIcon,
+   ClockIcon,
+   PlusIcon,
+   SearchIcon,
+@@ -243,7 +245,11 @@ export default function AdminGradingPage() {
+               <div className="relative">
+                 <SearchIcon className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />
+                 <Input
+-                  placeholder="Search by year or semester..."
++                  placeholder={
++                    activeTab === "completeness"
++                      ? "Search by project or team..."
++                      : "Search by year or semester..."
++                  }
+                   value={searchTerm}
+                   onChange={(e) => setSearchTerm(e.target.value)}
+                   className="w-64 pl-10"
+@@ -493,7 +499,7 @@ export default function AdminGradingPage() {
+             onValueChange={setActiveTab}
+             className="space-y-6"
+           >
+-            <TabsList className="grid w-full grid-cols-2 lg:w-[400px]">
++            <TabsList className="grid w-full grid-cols-3 lg:w-[560px]">
+               <TabsTrigger value="overview" className="flex items-center gap-2">
+                 <BarChart3Icon className="h-4 w-4" />
+                 Overview
+@@ -505,8 +511,29 @@ export default function AdminGradingPage() {
+                 <SettingsIcon className="h-4 w-4" />
+                 Configurations
+               </TabsTrigger>
++              <TabsTrigger
++                value="completeness"
++                className="flex items-center gap-2"
++              >
++                <ClipboardCheckIcon className="h-4 w-4" />
++                Completeness
++              </TabsTrigger>
+             </TabsList>
+ 
++            <TabsContent value="completeness" className="space-y-4">
++              <div>
++                <h3 className="text-lg font-semibold">Grading completeness</h3>
++                <p className="text-muted-foreground text-sm">
++                  See which project is missing a grade, for which period, and
++                  from whom.
++                </p>
++              </div>
++              <AdminGradingCompleteness
++                search={searchTerm}
++                onOpenSettings={() => setActiveTab("configurations")}
++              />
++            </TabsContent>
++
+             <TabsContent value="overview" className="space-y-6">
+               {/* Enhanced Statistics Cards */}
+               {overviewStats && (
+diff --git a/src/app/(admin)/admin/projects/page.tsx b/src/app/(admin)/admin/projects/page.tsx
+index 87ebba7..3ebd138 100644
+--- a/src/app/(admin)/admin/projects/page.tsx
++++ b/src/app/(admin)/admin/projects/page.tsx
+@@ -1697,6 +1697,12 @@ const ProjectDescription: React.FC<ProjectDescriptionProps> = ({
+ 
+ export default function AdminProjectsPage() {
+   const [searchTerm, setSearchTerm] = useState("");
++
++  // Prefill the search from ?search= (e.g. "Open in Projects" from Grading › Completeness)
++  useEffect(() => {
++    const fromUrl = new URLSearchParams(window.location.search).get("search");
++    if (fromUrl) setSearchTerm(fromUrl);
++  }, []);
+   const [statusFilter, setStatusFilter] = useState<string>("");
+   const [currentPage, setCurrentPage] = useState(1);
+   const queryClient = useQueryClient();
+diff --git a/src/app/(main)/(with-nav)/projects/[projectId]/milestones/[milestoneId]/page.tsx b/src/app/(main)/(with-nav)/projects/[projectId]/milestones/[milestoneId]/page.tsx
+index b8f7568..d164c1b 100644
+--- a/src/app/(main)/(with-nav)/projects/[projectId]/milestones/[milestoneId]/page.tsx
++++ b/src/app/(main)/(with-nav)/projects/[projectId]/milestones/[milestoneId]/page.tsx
+@@ -30,7 +30,7 @@ import { getMilestoneWithFeedbackQueryOptions } from "@/utils/api/functions/quer
+ import { getProjectQueryOptions } from "@/utils/api/functions/query/projects/getProject";
+ import { getUserTeamQueryOptions } from "@/utils/api/functions/query/teams/getUserTeam";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+-import { format } from "date-fns";
++import { differenceInDays, format } from "date-fns";
+ import {
+   CalendarIcon,
+   FlagIcon,
+@@ -93,7 +93,6 @@ export default function MilestoneDetailPage() {
+   const isProjectOwner = userTeams.some(
+     (team) => team.type === "PROJECT_OWNERS",
+   );
+-  const canApprove = (isReviewer || isSystemAdmin) && !isProjectArchived;
+ 
+   const canAssignReviewers = isSystemAdmin && !isProjectArchived;
+ 
+@@ -103,6 +102,17 @@ export default function MilestoneDetailPage() {
+       (team) => team.type === "STUDENTS" || team.type === "SYSTEM_ADMIN",
+     ) && !isProjectArchived;
+ 
++  // Header badges: days overdue, and whether this advisor still has to decide
++  const overdueDays =
++    milestone && milestone.status !== "COMPLETED"
++      ? differenceInDays(new Date(), new Date(milestone.dueDate))
++      : 0;
++  const waitingForMe =
++    !!milestone &&
++    isReviewer &&
++    !userFeedback &&
++    milestone.approvalStatus === "PENDING";
++
+   // Milestone update mutations
+   const createUpdateMutation = useMutation({
+     mutationFn: (updateData: {
+@@ -231,8 +241,22 @@ export default function MilestoneDetailPage() {
+                     </span>
+                   </div>
+                   <div className="flex flex-wrap gap-2">
++                    {overdueDays > 0 && (
++                      <Badge variant="destructive">
++                        {overdueDays}d overdue
++                      </Badge>
++                    )}
+                     <MilestoneStatusBadge status={milestone.status} />
+-                    <ApprovalStatusBadge status={milestone.approvalStatus} />
++                    {waitingForMe ? (
++                      <Badge
++                        variant="outline"
++                        className="border-amber-200 bg-amber-50 text-amber-800"
++                      >
++                        Waiting for your approval
++                      </Badge>
++                    ) : (
++                      <ApprovalStatusBadge status={milestone.approvalStatus} />
++                    )}
+                   </div>
+                 </div>
+               </div>
+@@ -377,6 +401,24 @@ export default function MilestoneDetailPage() {
+                   projectId={projectId}
+                   milestoneId={milestoneId}
+                   existingFeedback={userFeedback}
++                  decisions={[
++                    ...feedbacks.map((f) => ({
++                      id: f.id,
++                      name: f.user.name,
++                      decision: f.approvalDecision,
++                      isYou: f.user.id === session?.user?.id,
++                    })),
++                    ...(userFeedback
++                      ? []
++                      : [
++                          {
++                            id: "you",
++                            name: session?.user?.name ?? "You",
++                            decision: "PENDING" as const,
++                            isYou: true,
++                          },
++                        ]),
++                  ]}
+                 />
+               )}
+ 
+@@ -397,18 +439,6 @@ export default function MilestoneDetailPage() {
+                   </CardContent>
+                 </Card>
+               )}
+-
+-              {/* Access denied message */}
+-              {!canProvideFeedback && !canApprove && !canAssignReviewers && (
+-                <Card>
+-                  <CardContent className="py-6 text-center">
+-                    <p className="text-muted-foreground text-sm sm:text-base">
+-                      You don&apos;t have permission to provide feedback on this
+-                      milestone.
+-                    </p>
+-                  </CardContent>
+-                </Card>
+-              )}
+             </div>
+           </div>
+         </div>
+diff --git a/src/app/(main)/manage/projects/page.tsx b/src/app/(main)/manage/projects/page.tsx
+index 09f9da5..3d90c32 100644
+--- a/src/app/(main)/manage/projects/page.tsx
++++ b/src/app/(main)/manage/projects/page.tsx
+@@ -1,12 +1,35 @@
+ "use client";
+ 
++import { GradingStatusMatrix } from "@/components/grading-status/GradingStatusMatrix";
++import {
++  countMissing,
++  useGradingStatus,
++} from "@/components/grading-status/useGradingStatus";
+ import { ProjectOverviewTable } from "@/components/projects/ProjectOverviewTable";
++import { Label } from "@/components/ui/shadcn/label";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/shadcn/select";
++import {
++  Tabs,
++  TabsContent,
++  TabsList,
++  TabsTrigger,
++} from "@/components/ui/shadcn/tabs";
++import type { Semester } from "@/types/api/v1/biweekly-grading";
+ import type { UserTeamSummary } from "@/types/api/v1/teams/user/GET";
+ import { getTeamAccessQueryOptions } from "@/utils/api/functions/query/auth/getTeamAccess";
++import { getProjectsOverviewQueryOptions } from "@/utils/api/functions/query/projects/getProjectsOverview";
+ import { getUserTeamQueryOptions } from "@/utils/api/functions/query/teams/getUserTeam";
++import { getVersionsQueryOptions } from "@/utils/api/functions/query/versions/getVersions";
++import { getDefaultSemester } from "@/utils/semester";
+ import { useQuery } from "@tanstack/react-query";
+-import { useRouter } from "next/navigation";
+-import { useEffect, useMemo } from "react";
++import { useRouter, useSearchParams } from "next/navigation";
++import { Suspense, useEffect, useMemo, useState } from "react";
+ 
+ interface AssignmentEntry {
+   team: UserTeamSummary;
+@@ -14,14 +37,26 @@ interface AssignmentEntry {
+   label: string;
+ }
+ 
++// useSearchParams needs a Suspense boundary for the static build
+ export default function ManageProjectsPage() {
++  return (
++    <Suspense fallback={null}>
++      <ManageProjectsContent />
++    </Suspense>
++  );
++}
++
++function ManageProjectsContent() {
+   const router = useRouter();
++  const searchParams = useSearchParams();
+   const { data: teamAccessData, isLoading: isAccessLoading } = useQuery(
+     getTeamAccessQueryOptions(),
+   );
+   const { data: userTeamsData, isLoading: isUserTeamsLoading } = useQuery(
+     getUserTeamQueryOptions(),
+   );
++  const { data: overviewData } = useQuery(getProjectsOverviewQueryOptions());
++  const { data: versionsData } = useQuery(getVersionsQueryOptions());
+ 
+   const accessInfo = teamAccessData?.data;
+ 
+@@ -57,21 +92,53 @@ export default function ManageProjectsPage() {
+     ];
+   }, [userTeamsData]);
+ 
+-  const singleAssignmentProjectId =
+-    assignments.length === 1 ? assignments[0].project.id : null;
+-
++  // Tabs: "projects" (default) or "grading", kept in the URL
++  const view = searchParams.get("view") === "grading" ? "grading" : "projects";
++  const setView = (next: string) => {
++    const params = new URLSearchParams(searchParams.toString());
++    if (next === "grading") params.set("view", "grading");
++    else params.delete("view");
++    const query = params.toString();
++    router.replace(`/manage/projects${query ? `?${query}` : ""}`, {
++      scroll: false,
++    });
++  };
++
++  // Grading status: projects of one academic year × one semester
++  const years = useMemo(() => overviewData?.data?.years ?? [], [overviewData]);
++  const [gradingYear, setGradingYear] = useState("");
++  const [semester, setSemester] = useState<Semester | undefined>();
+   useEffect(() => {
+-    if (
+-      !accessInfo?.isRestricted ||
+-      !singleAssignmentProjectId ||
+-      isUserTeamsLoading ||
+-      !accessInfo.accessibleProjectIds.includes(singleAssignmentProjectId)
+-    ) {
+-      return;
++    if (!gradingYear && years.length > 0) setGradingYear(String(years[0]));
++  }, [gradingYear, years]);
++  useEffect(() => {
++    if (!semester && versionsData?.data) {
++      setSemester(getDefaultSemester(versionsData.data));
+     }
++  }, [semester, versionsData]);
+ 
+-    router.replace(`/projects/${singleAssignmentProjectId}`);
+-  }, [accessInfo, singleAssignmentProjectId, isUserTeamsLoading, router]);
++  const gradingProjects = useMemo(
++    () =>
++      (overviewData?.data?.projects ?? []).filter(
++        (p) => p.relation !== "ADMIN" && String(p.versionYear) === gradingYear,
++      ),
++    [overviewData, gradingYear],
++  );
++  const gradingStatus = useGradingStatus({
++    projects: gradingProjects,
++    semester,
++    enabled: !!accessInfo?.isRestricted,
++  });
++  const lastPeriod =
++    gradingStatus.periods[gradingStatus.periods.length - 1]?.periodNumber ?? 0;
++  const gradesToGive = gradingStatus.rows.reduce(
++    (sum, row) =>
++      sum +
++      (row.viewerSide && !row.error
++        ? countMissing(row, row.viewerSide, lastPeriod)
++        : 0),
++    0,
++  );
+ 
+   if (isAccessLoading || isUserTeamsLoading) {
+     return (
+@@ -125,11 +192,60 @@ export default function ManageProjectsPage() {
+       <div className="mb-6">
+         <h1 className="mb-2 text-3xl font-bold">My Projects</h1>
+         <p className="text-muted-foreground">
+-          Status of the projects you own or advise. Use the filters to find
+-          projects without milestones or without recent updates.
++          Status of the projects you own or advise. Projects that need your
++          attention are listed first.
+         </p>
+       </div>
+-      <ProjectOverviewTable />
++
++      <Tabs value={view} onValueChange={setView} className="space-y-4">
++        <TabsList>
++          <TabsTrigger value="projects">Projects</TabsTrigger>
++          <TabsTrigger value="grading" className="gap-2">
++            Grading status
++            {gradesToGive > 0 && (
++              <span className="rounded-full bg-red-600 px-1.5 text-xs leading-5 font-semibold text-white">
++                {gradesToGive}
++              </span>
++            )}
++          </TabsTrigger>
++        </TabsList>
++
++        <TabsContent value="projects">
++          <ProjectOverviewTable filterLayout="sidebar" />
++        </TabsContent>
++
++        <TabsContent value="grading">
++          {semester && (
++            <GradingStatusMatrix
++              mode="viewer"
++              rows={gradingStatus.rows}
++              periods={gradingStatus.periods}
++              isLoading={gradingStatus.isLoading || !gradingYear}
++              notConfigured={gradingStatus.notConfigured}
++              semester={semester}
++              onSemesterChange={setSemester}
++              yearLabel={gradingYear}
++              extraFilters={
++                <div className="space-y-1">
++                  <Label className="text-xs">Version</Label>
++                  <Select value={gradingYear} onValueChange={setGradingYear}>
++                    <SelectTrigger className="w-36">
++                      <SelectValue placeholder="Year" />
++                    </SelectTrigger>
++                    <SelectContent>
++                      {years.map((y) => (
++                        <SelectItem key={y} value={String(y)}>
++                          {y}
++                        </SelectItem>
++                      ))}
++                    </SelectContent>
++                  </Select>
++                </div>
++              }
++            />
++          )}
++        </TabsContent>
++      </Tabs>
+     </div>
+   );
+ }
+diff --git a/src/app/api/v1/biweekly-grading/periods/[projectId]/GET.ts b/src/app/api/v1/biweekly-grading/periods/[projectId]/GET.ts
+index c9e1d00..575219d 100644
+--- a/src/app/api/v1/biweekly-grading/periods/[projectId]/GET.ts
++++ b/src/app/api/v1/biweekly-grading/periods/[projectId]/GET.ts
+@@ -45,6 +45,7 @@ export async function GET(
+         teams: {
+           include: {
+             ownProjects: true,
++            org: true,
+           },
+         },
+       },
+@@ -88,7 +89,12 @@ export async function GET(
+       userTeamIds.includes(reviewer.reviewerTeamId),
+     );
+ 
+-    if (!isProjectOwner && !isReviewer) {
++    // Admins can read every project's grades (Admin › Grading › Completeness)
++    const isSystemAdmin = user.teams.some(
++      (team) => team.org?.orgType === "SYSTEM_ADMIN",
++    );
++
++    if (!isProjectOwner && !isReviewer && !isSystemAdmin) {
+       return NextResponse.json(
+         {
+           success: false,
+diff --git a/src/app/api/v1/projects/[projectId]/milestone/[milestoneId]/update/[updateId]/comment/GET.ts b/src/app/api/v1/projects/[projectId]/milestone/[milestoneId]/update/[updateId]/comment/GET.ts
+index 0d703ab..6c81a01 100644
+--- a/src/app/api/v1/projects/[projectId]/milestone/[milestoneId]/update/[updateId]/comment/GET.ts
++++ b/src/app/api/v1/projects/[projectId]/milestone/[milestoneId]/update/[updateId]/comment/GET.ts
+@@ -160,6 +160,7 @@ export const GET = requireAuthAndPermission(
+             id: true,
+             name: true,
+             email: true,
++            userType: true,
+           },
+         },
+       },
+diff --git a/src/components/biweekly-grading/BiWeeklyGradingTab.tsx b/src/components/biweekly-grading/BiWeeklyGradingTab.tsx
+index d3feeff..6a35b22 100644
+--- a/src/components/biweekly-grading/BiWeeklyGradingTab.tsx
++++ b/src/components/biweekly-grading/BiWeeklyGradingTab.tsx
+@@ -42,7 +42,7 @@ import {
+   StarIcon,
+   UsersIcon,
+ } from "lucide-react";
+-import { useEffect, useState } from "react";
++import { useEffect, useRef, useState } from "react";
+ import { toast } from "sonner";
+ 
+ interface BiWeeklyGradingTabProps {
+@@ -53,27 +53,34 @@ interface BiWeeklyGradingTabProps {
+     weekEnd: number,
+     semester: "SEMESTER_1" | "SEMESTER_2",
+   ) => void;
++  /** Open this period's grading form and scroll to it (from "Grade Period N →") */
++  focusPeriod?: number;
++  /** Semester to show first (from the link), instead of the admin default */
++  initialSemester?: Semester;
+ }
+ 
+ export function BiWeeklyGradingTab({
+   projectId,
+   userAccess,
+   onViewMilestones,
++  focusPeriod,
++  initialSemester,
+ }: BiWeeklyGradingTabProps) {
+   const queryClient = useQueryClient();
+   const [editingPeriods, setEditingPeriods] = useState<Set<string>>(new Set());
+   const [selectedSemester, setSelectedSemester] = useState<Semester | "all">(
+-    () => getCurrentSemester(),
++    () => initialSemester ?? getCurrentSemester(),
+   );
++  const focusedRef = useRef(false);
+ 
+   // Use admin-set semester as default when versions data loads
+   const { data: versionsData } = useQuery(getVersionsQueryOptions());
+   useEffect(() => {
+-    if (versionsData?.data) {
++    if (versionsData?.data && !initialSemester) {
+       const adminSemester = getDefaultSemester(versionsData.data);
+       setSelectedSemester(adminSemester);
+     }
+-  }, [versionsData]);
++  }, [versionsData, initialSemester]);
+ 
+   const {
+     data: gradingData,
+@@ -88,6 +95,24 @@ export function BiWeeklyGradingTab({
+     }),
+   );
+ 
++  // "Grade Period N →": open that period's form once and scroll to it
++  useEffect(() => {
++    if (!focusPeriod || focusedRef.current || !gradingData?.data) return;
++    const target = gradingData.data.gradingPeriods.find(
++      (p) => p.periodNumber === focusPeriod,
++    );
++    if (!target) return;
++    focusedRef.current = true;
++    if (target.isEnabled) setEditingPeriods(new Set([target.id]));
++    // Wait for the form to render (and the page above it to settle), then scroll
++    const scrollToPeriod = () =>
++      document
++        .getElementById(`grading-period-${focusPeriod}`)
++        ?.scrollIntoView({ behavior: "smooth", block: "start" });
++    setTimeout(scrollToPeriod, 300);
++    setTimeout(scrollToPeriod, 1000);
++  }, [focusPeriod, gradingData]);
++
+   const submitGradeMutation = useMutation({
+     mutationFn: submitBiWeeklyGrade,
+     onSuccess: () => {
+@@ -450,7 +475,8 @@ function PeriodGradingCard({
+ 
+   return (
+     <Card
+-      className={`transition-all duration-200 ${!period.isEnabled ? "opacity-60" : ""}`}
++      id={`grading-period-${period.periodNumber}`}
++      className={`scroll-mt-24 transition-all duration-200 ${!period.isEnabled ? "opacity-60" : ""}`}
+     >
+       {period.isEnabled === false && (
+         <div className="border-b border-yellow-200 bg-yellow-50 p-3">
+@@ -463,12 +489,12 @@ function PeriodGradingCard({
+ 
+       <CardHeader>
+         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+-          <div className="flex flex-1 items-center justify-between gap-2 sm:justify-start">
+-            <CardTitle className="flex items-center gap-2">
++          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
++            <CardTitle className="flex items-center gap-2 whitespace-nowrap">
+               <CalendarIcon className="size-4" />
+               Period {period.periodNumber}: {period.weekRange}
+             </CardTitle>
+-            <div className="flex items-center gap-2">
++            <div className="flex flex-wrap items-center gap-2">
+               <Badge variant="outline" className="bg-blue-50 text-blue-700">
+                 {(selectedSemester === "all"
+                   ? gradingConfigSemester
+diff --git a/src/components/grading-status/AdminGradingCompleteness.tsx b/src/components/grading-status/AdminGradingCompleteness.tsx
+new file mode 100644
+index 0000000..b8e2b75
+--- /dev/null
++++ b/src/components/grading-status/AdminGradingCompleteness.tsx
+@@ -0,0 +1,99 @@
++"use client";
++
++import { Label } from "@/components/ui/shadcn/label";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/shadcn/select";
++import type { Semester } from "@/types/api/v1/biweekly-grading";
++import { getProjectsOverviewQueryOptions } from "@/utils/api/functions/query/projects/getProjectsOverview";
++import { getVersionsQueryOptions } from "@/utils/api/functions/query/versions/getVersions";
++import { getDefaultSemester } from "@/utils/semester";
++import { useQuery } from "@tanstack/react-query";
++import { useEffect, useMemo, useState } from "react";
++import { GradingStatusMatrix } from "./GradingStatusMatrix";
++import { useGradingStatus } from "./useGradingStatus";
++
++/**
++ * Admin › Grading › Completeness: which project is missing a grade, for which
++ * period, and from whom — for every project of one academic year.
++ */
++export function AdminGradingCompleteness({
++  onOpenSettings,
++  search,
++}: {
++  onOpenSettings?: () => void;
++  /** Text from the page's search box (top right) */
++  search?: string;
++}) {
++  const { data: overviewData, isLoading: isOverviewLoading } = useQuery(
++    getProjectsOverviewQueryOptions(),
++  );
++  const { data: versionsData } = useQuery(getVersionsQueryOptions());
++
++  const years = useMemo(() => overviewData?.data?.years ?? [], [overviewData]);
++  const [year, setYear] = useState("");
++  const [semester, setSemester] = useState<Semester | undefined>();
++
++  useEffect(() => {
++    if (!year && years.length > 0) setYear(String(years[0]));
++  }, [year, years]);
++  useEffect(() => {
++    if (!semester && versionsData?.data) {
++      setSemester(getDefaultSemester(versionsData.data));
++    }
++  }, [semester, versionsData]);
++
++  const projects = useMemo(
++    () =>
++      (overviewData?.data?.projects ?? []).filter(
++        (p) => String(p.versionYear) === year,
++      ),
++    [overviewData, year],
++  );
++
++  const status = useGradingStatus({ projects, semester });
++
++  if (!semester) {
++    return (
++      <div className="text-muted-foreground py-12 text-center text-sm">
++        Loading grading status...
++      </div>
++    );
++  }
++
++  return (
++    <GradingStatusMatrix
++      mode="admin"
++      rows={status.rows}
++      periods={status.periods}
++      isLoading={isOverviewLoading || !year || status.isLoading}
++      notConfigured={status.notConfigured}
++      semester={semester}
++      onSemesterChange={setSemester}
++      yearLabel={year}
++      onOpenSettings={onOpenSettings}
++      externalSearch={search ?? ""}
++      extraFilters={
++        <div className="space-y-1">
++          <Label className="text-xs">Academic year</Label>
++          <Select value={year} onValueChange={setYear}>
++            <SelectTrigger className="w-32">
++              <SelectValue placeholder="Year" />
++            </SelectTrigger>
++            <SelectContent>
++              {years.map((y) => (
++                <SelectItem key={y} value={String(y)}>
++                  {y}
++                </SelectItem>
++              ))}
++            </SelectContent>
++          </Select>
++        </div>
++      }
++    />
++  );
++}
+diff --git a/src/components/grading-status/GradingStatusMatrix.tsx b/src/components/grading-status/GradingStatusMatrix.tsx
+new file mode 100644
+index 0000000..389630d
+--- /dev/null
++++ b/src/components/grading-status/GradingStatusMatrix.tsx
+@@ -0,0 +1,835 @@
++"use client";
++
++import { Button } from "@/components/ui/shadcn/button";
++import { Card, CardContent } from "@/components/ui/shadcn/card";
++import { Checkbox } from "@/components/ui/shadcn/checkbox";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/shadcn/dialog";
++import { Input } from "@/components/ui/shadcn/input";
++import { Label } from "@/components/ui/shadcn/label";
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue,
++} from "@/components/ui/shadcn/select";
++import {
++  Table,
++  TableBody,
++  TableCell,
++  TableHead,
++  TableHeader,
++  TableRow,
++} from "@/components/ui/shadcn/table";
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipProvider,
++  TooltipTrigger,
++} from "@/components/ui/shadcn/tooltip";
++import type { Semester } from "@/types/api/v1/biweekly-grading";
++import { getSemesterLabel } from "@/utils/semester";
++import { format } from "date-fns";
++import {
++  AlertCircleIcon,
++  ArrowRightIcon,
++  CheckCircle2Icon,
++  DownloadIcon,
++  ExternalLinkIcon,
++  InfoIcon,
++} from "lucide-react";
++import Link from "next/link";
++import { useRouter } from "next/navigation";
++import { useEffect, useMemo, useState, type ReactNode } from "react";
++import {
++  countMissing,
++  firstMissingPeriod,
++  gradePeriodHref,
++  type GradeCell,
++  type GradeSide,
++  type GradingStatusRow,
++  type StatusPeriod,
++} from "./useGradingStatus";
++
++interface GradingStatusMatrixProps {
++  /** admin: every project, both sides · viewer: an advisor / project owner */
++  mode: "admin" | "viewer";
++  rows: Array<GradingStatusRow>;
++  periods: Array<StatusPeriod>;
++  isLoading: boolean;
++  notConfigured: boolean;
++  semester: Semester;
++  onSemesterChange: (semester: Semester) => void;
++  /** Label of the academic year shown (e.g. "2569") */
++  yearLabel?: string;
++  /** Extra filter controls shown before Semester (e.g. the admin's year picker) */
++  extraFilters?: ReactNode;
++  /** Admin only: open the grading configuration tab */
++  onOpenSettings?: () => void;
++  /** Search text from outside (Admin › Grading's search box); hides the built-in box */
++  externalSearch?: string;
++}
++
++const SIDE_LABEL: Record<GradeSide, string> = { advisor: "Adv", owner: "PO" };
++const SIDE_NAME: Record<GradeSide, string> = {
++  advisor: "Advisor team",
++  owner: "Project Owner team",
++};
++
++// Pill styles follow the approved Figma (N2/2 FINAL)
++function CellValue({ cell }: { cell: GradeCell }) {
++  const base =
++    "inline-flex h-6 w-14 items-center justify-center rounded text-xs font-semibold";
++  switch (cell.kind) {
++    case "graded":
++      return (
++        <span className={`${base} bg-green-100 text-green-800`}>
++          {cell.score}
++        </span>
++      );
++    case "missing":
++      return (
++        <span
++          className={`${base} border border-red-300 bg-red-50 text-red-600`}
++        >
++          Missing
++        </span>
++      );
++    case "no-advisor":
++      return (
++        <span className={`${base} text-muted-foreground font-normal`}>—</span>
++      );
++    default:
++      return (
++        <span className={`${base} bg-muted text-muted-foreground font-normal`}>
++          Off
++        </span>
++      );
++  }
++}
++
++const cellDetail = (cell: GradeCell, side: GradeSide) => {
++  switch (cell.kind) {
++    case "graded":
++      return `${cell.score}/5 · Graded${cell.by ? ` by ${cell.by}` : ""}${
++        cell.at ? ` · ${format(new Date(cell.at), "d MMM yyyy, HH:mm")}` : ""
++      }`;
++    case "missing":
++      return `No grade submitted by the ${side === "advisor" ? "advisor" : "project owner"} team for this period`;
++    case "no-advisor":
++      return "No advisor assigned to this project";
++    default:
++      return "Period disabled by admin";
++  }
++};
++
++function GradeCellBox({
++  row,
++  period,
++  mode,
++  onGrade,
++}: {
++  row: GradingStatusRow;
++  period: StatusPeriod;
++  mode: "admin" | "viewer";
++  /** Open the grading form of this period (viewer's own missing grade) */
++  onGrade?: (periodNumber: number) => void;
++}) {
++  const cell = row.cells[period.periodNumber];
++  if (!cell) {
++    return <span className="text-muted-foreground text-xs">—</span>;
++  }
++  const sides: Array<GradeSide> = ["advisor", "owner"];
++  return (
++    <Tooltip>
++      <TooltipTrigger asChild>
++        <div className="grid w-fit cursor-default grid-cols-[2rem_auto] items-center gap-x-2 gap-y-1.5">
++          {sides.map((side) => (
++            <div key={side} className="contents">
++              <span className="text-muted-foreground text-xs">
++                {mode === "viewer" && row.viewerSide === side
++                  ? "You"
++                  : SIDE_LABEL[side]}
++              </span>
++              {onGrade &&
++              cell[side].kind === "missing" &&
++              (mode === "admin" || row.viewerSide === side) ? (
++                <button
++                  type="button"
++                  title={
++                    mode === "admin"
++                      ? "See this project's grades"
++                      : `Grade Period ${period.periodNumber}`
++                  }
++                  className="focus-visible:ring-primary rounded transition hover:-translate-y-px hover:shadow focus-visible:ring-2 focus-visible:outline-none"
++                  onClick={(e) => {
++                    e.stopPropagation();
++                    onGrade(period.periodNumber);
++                  }}
++                >
++                  <CellValue cell={cell[side]} />
++                </button>
++              ) : (
++                <CellValue cell={cell[side]} />
++              )}
++            </div>
++          ))}
++        </div>
++      </TooltipTrigger>
++      <TooltipContent className="max-w-72 space-y-1 text-xs">
++        <p className="font-semibold">
++          Period {period.periodNumber} · Week {period.weekStart}–
++          {period.weekEnd}
++        </p>
++        {sides.map((side) => (
++          <p key={side}>
++            <span className="font-medium">{SIDE_NAME[side]}:</span>{" "}
++            {cellDetail(cell[side], side)}
++          </p>
++        ))}
++      </TooltipContent>
++    </Tooltip>
++  );
++}
++
++function StatTile({
++  value,
++  label,
++  tone = "default",
++}: {
++  value: number | string;
++  label: string;
++  tone?: "default" | "red";
++}) {
++  return (
++    <div
++      className={`rounded-lg border p-4 ${tone === "red" ? "border-red-200 bg-red-50" : "bg-card"}`}
++    >
++      <div
++        className={`text-2xl font-bold ${tone === "red" ? "text-red-700" : ""}`}
++      >
++        {value}
++      </div>
++      <div className="text-muted-foreground text-sm">{label}</div>
++    </div>
++  );
++}
++
++function StateMessage({
++  icon,
++  title,
++  children,
++}: {
++  icon: ReactNode;
++  title: string;
++  children?: ReactNode;
++}) {
++  return (
++    <Card>
++      <CardContent className="py-12 text-center">
++        <div className="mx-auto mb-3 flex justify-center">{icon}</div>
++        <h3 className="text-lg font-semibold">{title}</h3>
++        {children}
++      </CardContent>
++    </Card>
++  );
++}
++
++const csvEscape = (value: string) => `"${value.replace(/"/g, '""')}"`;
++
++/**
++ * Project × period table of bi-weekly grades. Shows which project is missing
++ * a grade, for which period and from whom. Shared by Admin › Grading ›
++ * Completeness and My Projects › Grading status.
++ */
++export function GradingStatusMatrix({
++  mode,
++  rows,
++  periods,
++  isLoading,
++  notConfigured,
++  semester,
++  onSemesterChange,
++  yearLabel,
++  extraFilters,
++  onOpenSettings,
++  externalSearch,
++}: GradingStatusMatrixProps) {
++  const router = useRouter();
++  // Admin: the project whose grades are shown in the detail dialog
++  const [detailRow, setDetailRow] = useState<GradingStatusRow | null>(null);
++  const lastPeriod = periods[periods.length - 1]?.periodNumber ?? 0;
++  const [upTo, setUpTo] = useState<number>(0);
++  const [missingOnly, setMissingOnly] = useState(true);
++  const [ownSearch, setSearch] = useState("");
++  const search = externalSearch ?? ownSearch;
++
++  // Default "Show periods up to" = the last period once periods are known
++  useEffect(() => {
++    if (lastPeriod && (!upTo || upTo > lastPeriod)) setUpTo(lastPeriod);
++  }, [lastPeriod, upTo]);
++
++  const limit = upTo || lastPeriod;
++  const shownPeriods = periods.filter((p) => p.periodNumber <= limit);
++
++  // Missing grades that matter for this table: both sides for admins,
++  // only the viewer's own side for advisors / project owners
++  const missingFor = (row: GradingStatusRow) =>
++    mode === "admin" || !row.viewerSide
++      ? countMissing(row, "advisor", limit) + countMissing(row, "owner", limit)
++      : countMissing(row, row.viewerSide, limit);
++
++  const configuredRows = useMemo(
++    () => rows.filter((row) => row.error === null),
++    [rows],
++  );
++
++  const visibleRows = useMemo(() => {
++    const term = search.trim().toLowerCase();
++    return configuredRows
++      .filter((row) => !missingOnly || missingFor(row) > 0)
++      .filter(
++        (row) =>
++          !term ||
++          [
++            row.project.name,
++            row.project.studentTeamName,
++            row.project.ownerTeamName,
++          ].some((v) => v?.toLowerCase().includes(term)),
++      )
++      .sort(
++        (a, b) =>
++          missingFor(b) - missingFor(a) ||
++          a.project.name.localeCompare(b.project.name),
++      );
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [configuredRows, missingOnly, search, limit, mode]);
++
++  const advisorMissing = configuredRows.reduce(
++    (sum, row) => sum + countMissing(row, "advisor", limit),
++    0,
++  );
++  const ownerMissing = configuredRows.reduce(
++    (sum, row) => sum + countMissing(row, "owner", limit),
++    0,
++  );
++  const mineMissing = configuredRows.reduce(
++    (sum, row) =>
++      sum + (row.viewerSide ? countMissing(row, row.viewerSide, limit) : 0),
++    0,
++  );
++  const othersMissing = configuredRows.reduce((sum, row) => {
++    if (!row.viewerSide) return sum;
++    const other: GradeSide = row.viewerSide === "advisor" ? "owner" : "advisor";
++    return sum + countMissing(row, other, limit);
++  }, 0);
++  // Fully graded projects hidden by "Missing only" (not the ones hidden by search)
++  const hiddenComplete = missingOnly
++    ? configuredRows.filter(
++        (row) =>
++          missingFor(row) === 0 &&
++          (!search.trim() ||
++            row.project.name
++              .toLowerCase()
++              .includes(search.trim().toLowerCase())),
++      ).length
++    : 0;
++
++  const exportCsv = () => {
++    const lines = [
++      [
++        "Project",
++        "Student team",
++        "Project owner",
++        "Period",
++        "Weeks",
++        "Missing from",
++      ]
++        .map(csvEscape)
++        .join(","),
++    ];
++    for (const row of visibleRows) {
++      for (const period of shownPeriods) {
++        const cell = row.cells[period.periodNumber];
++        if (!cell) continue;
++        for (const side of ["advisor", "owner"] as const) {
++          if (cell[side].kind !== "missing") continue;
++          lines.push(
++            [
++              row.project.name,
++              row.project.studentTeamName ?? "",
++              row.project.ownerTeamName ?? "",
++              `Period ${period.periodNumber}`,
++              `Week ${period.weekStart}-${period.weekEnd}`,
++              SIDE_NAME[side],
++            ]
++              .map(csvEscape)
++              .join(","),
++          );
++        }
++      }
++    }
++    // BOM so Excel reads Thai names correctly
++    const blob = new Blob(["﻿" + lines.join("\n")], {
++      type: "text/csv;charset=utf-8",
++    });
++    const url = URL.createObjectURL(blob);
++    const a = document.createElement("a");
++    a.href = url;
++    a.download = `missing-grades-${yearLabel ?? "year"}-${semester.toLowerCase()}.csv`;
++    a.click();
++    URL.revokeObjectURL(url);
++  };
++
++  const vertical = mode === "viewer";
++  const filters = (
++    <div
++      className={
++        vertical
++          ? "flex flex-col gap-4 [&_button[role=combobox]]:w-full"
++          : "flex flex-wrap items-end gap-3"
++      }
++    >
++      {extraFilters}
++      <div className="space-y-1">
++        <Label className="text-xs">Semester</Label>
++        <Select
++          value={semester}
++          onValueChange={(v) => onSemesterChange(v as Semester)}
++        >
++          <SelectTrigger className="w-36">
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent>
++            <SelectItem value="SEMESTER_1">Semester 1</SelectItem>
++            <SelectItem value="SEMESTER_2">Semester 2</SelectItem>
++          </SelectContent>
++        </Select>
++      </div>
++      {periods.length > 0 && (
++        <div className="space-y-1">
++          <Label className="text-xs">Show periods up to</Label>
++          <Select
++            value={String(limit)}
++            onValueChange={(v) => setUpTo(Number(v))}
++          >
++            <SelectTrigger className="w-52">
++              <SelectValue />
++            </SelectTrigger>
++            <SelectContent>
++              {periods.map((p) => (
++                <SelectItem key={p.periodNumber} value={String(p.periodNumber)}>
++                  Period {p.periodNumber} (Week {p.weekStart}–{p.weekEnd})
++                </SelectItem>
++              ))}
++            </SelectContent>
++          </Select>
++        </div>
++      )}
++      {mode === "admin" && externalSearch === undefined && (
++        <div className="space-y-1">
++          <Label className="text-xs">Project</Label>
++          <Input
++            value={ownSearch}
++            onChange={(e) => setSearch(e.target.value)}
++            placeholder="Search projects…"
++            className="w-56"
++          />
++        </div>
++      )}
++      <label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
++        <Checkbox
++          checked={missingOnly}
++          onCheckedChange={(checked) => setMissingOnly(checked === true)}
++        />
++        Missing only
++      </label>
++      {mode === "admin" && (
++        <Button
++          variant="outline"
++          size="sm"
++          className="ml-auto"
++          onClick={exportCsv}
++          disabled={visibleRows.length === 0}
++        >
++          <DownloadIcon className="size-4" />
++          Export CSV
++        </Button>
++      )}
++    </div>
++  );
++
++  let body: ReactNode;
++  if (isLoading) {
++    body = (
++      <div className="text-muted-foreground py-12 text-center text-sm">
++        Loading grading status...
++      </div>
++    );
++  } else if (rows.length === 0) {
++    body = (
++      <StateMessage
++        icon={<InfoIcon className="text-muted-foreground size-8" />}
++        title="No projects"
++      >
++        <p className="text-muted-foreground mt-2 text-sm">
++          There are no projects for this academic year.
++        </p>
++      </StateMessage>
++    );
++  } else if (notConfigured) {
++    body = (
++      <StateMessage
++        icon={<AlertCircleIcon className="size-8 text-amber-600" />}
++        title={`Grading isn't set up for ${yearLabel ? `${yearLabel} · ` : ""}${getSemesterLabel(semester)}`}
++      >
++        <p className="text-muted-foreground mx-auto mt-2 max-w-md text-sm">
++          {mode === "admin"
++            ? "Add grading periods for this semester before you can track missing grades."
++            : "Ask an administrator to add grading periods for this semester."}
++        </p>
++        <div className="mt-4 flex justify-center gap-2">
++          <Button
++            variant="outline"
++            size="sm"
++            onClick={() =>
++              onSemesterChange(
++                semester === "SEMESTER_1" ? "SEMESTER_2" : "SEMESTER_1",
++              )
++            }
++          >
++            Switch semester
++          </Button>
++          {mode === "admin" && onOpenSettings && (
++            <Button size="sm" onClick={onOpenSettings}>
++              Open grading settings
++            </Button>
++          )}
++        </div>
++      </StateMessage>
++    );
++  } else if (visibleRows.length === 0 && missingOnly && !search.trim()) {
++    body = (
++      <StateMessage
++        icon={<CheckCircle2Icon className="size-8 text-green-600" />}
++        title="All grades are in"
++      >
++        <p className="text-muted-foreground mx-auto mt-2 max-w-md text-sm">
++          {mode === "admin"
++            ? `Every enabled period up to Period ${limit} has a grade from both the advisor and the project owner.`
++            : `You have graded every enabled period up to Period ${limit}.`}
++        </p>
++        <Button
++          variant="outline"
++          size="sm"
++          className="mt-4"
++          onClick={() => setMissingOnly(false)}
++        >
++          Show all projects
++        </Button>
++      </StateMessage>
++    );
++  } else {
++    body = (
++      <div className="overflow-x-auto rounded-md border">
++        <Table>
++          <TableHeader>
++            <TableRow>
++              <TableHead className="min-w-56 px-4 py-3 align-top">
++                Project
++              </TableHead>
++              {shownPeriods.map((p) => (
++                <TableHead
++                  key={p.periodNumber}
++                  className="min-w-28 px-4 py-3 align-top"
++                >
++                  <div>Period {p.periodNumber}</div>
++                  <div className="text-muted-foreground text-xs font-normal">
++                    Week {p.weekStart}–{p.weekEnd}
++                  </div>
++                </TableHead>
++              ))}
++              {mode === "viewer" && (
++                <TableHead className="bg-card sticky right-0 min-w-44" />
++              )}
++            </TableRow>
++          </TableHeader>
++          <TableBody>
++            {visibleRows.length === 0 ? (
++              <TableRow>
++                <TableCell
++                  colSpan={shownPeriods.length + 2}
++                  className="text-muted-foreground py-8 text-center"
++                >
++                  No projects match these filters.
++                </TableCell>
++              </TableRow>
++            ) : (
++              visibleRows.map((row) => {
++                const missing = missingFor(row);
++                const nextPeriod =
++                  mode === "viewer" && row.viewerSide
++                    ? firstMissingPeriod(row, row.viewerSide, limit)
++                    : null;
++                const href =
++                  nextPeriod !== null
++                    ? gradePeriodHref(row.project.id, semester, nextPeriod)
++                    : null;
++                return (
++                  <TableRow
++                    key={row.project.id}
++                    className={`group ${href ? "hover:bg-muted/50 cursor-pointer" : ""}`}
++                    onClick={href ? () => router.push(href) : undefined}
++                  >
++                    <TableCell className="min-w-56 px-4 py-4 align-middle whitespace-normal">
++                      <div className="flex flex-wrap items-center gap-2">
++                        {mode === "admin" ? (
++                          <Link
++                            href={`/admin/projects?search=${encodeURIComponent(row.project.name)}`}
++                            className="text-primary text-left font-medium hover:underline"
++                            title="Open in Admin › Projects"
++                          >
++                            {row.project.name}
++                          </Link>
++                        ) : (
++                          <span className="group-hover:text-primary font-medium">
++                            {row.project.name}
++                          </span>
++                        )}
++                      </div>
++                      {missing > 0 && (
++                        <span className="mt-1 inline-block rounded-full border border-red-200 bg-red-50 px-2 text-xs font-medium text-red-600">
++                          {missing} {mode === "viewer" ? "to grade" : "missing"}
++                        </span>
++                      )}
++                      <div className="text-muted-foreground text-xs">
++                        {row.project.studentTeamName ?? "No student team"}
++                        {row.project.ownerTeamName &&
++                          ` · PO: ${row.project.ownerTeamName}`}
++                      </div>
++                    </TableCell>
++                    {shownPeriods.map((p) => (
++                      <TableCell
++                        key={p.periodNumber}
++                        className="px-4 py-4 align-middle"
++                      >
++                        <GradeCellBox
++                          row={row}
++                          period={p}
++                          mode={mode}
++                          onGrade={(n) =>
++                            mode === "admin"
++                              ? setDetailRow(row)
++                              : router.push(
++                                  gradePeriodHref(row.project.id, semester, n),
++                                )
++                          }
++                        />
++                      </TableCell>
++                    ))}
++                    {mode === "viewer" && (
++                      <TableCell className="bg-card sticky right-0 px-4 py-4 text-right align-middle">
++                        {href && nextPeriod !== null && (
++                          <Button
++                            onClick={(e) => {
++                              e.stopPropagation();
++                              router.push(href);
++                            }}
++                          >
++                            Grade Period {nextPeriod}
++                            <ArrowRightIcon className="size-4" />
++                          </Button>
++                        )}
++                      </TableCell>
++                    )}
++                  </TableRow>
++                );
++              })
++            )}
++          </TableBody>
++        </Table>
++      </div>
++    );
++  }
++
++  const showSummary = !isLoading && !notConfigured && rows.length > 0;
++
++  const content = (
++    <div className="space-y-4">
++      {!vertical && filters}
++
++      {showSummary && (
++        <>
++          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
++            {mode === "admin" ? (
++              <>
++                <StatTile
++                  value={advisorMissing + ownerMissing}
++                  label="Grades missing"
++                  tone={advisorMissing + ownerMissing > 0 ? "red" : "default"}
++                />
++                <StatTile
++                  value={`${visibleRows.length} of ${configuredRows.length}`}
++                  label="Projects shown"
++                />
++                <StatTile
++                  value={advisorMissing}
++                  label="Advisor grades missing"
++                />
++                <StatTile
++                  value={ownerMissing}
++                  label="Project Owner grades missing"
++                />
++              </>
++            ) : (
++              <>
++                <StatTile value={configuredRows.length} label="Your projects" />
++                <StatTile
++                  value={mineMissing}
++                  label="Grades you still need to give"
++                  tone={mineMissing > 0 ? "red" : "default"}
++                />
++                <StatTile
++                  value={othersMissing}
++                  label="Grades missing from the other side"
++                />
++                <StatTile value={shownPeriods.length} label="Periods shown" />
++              </>
++            )}
++          </div>
++
++          <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
++            <InfoIcon className="mt-0.5 size-4 shrink-0" />
++            <p>
++              Periods don&apos;t have due dates yet, so upcoming periods also
++              count as Missing. Use &quot;Show periods up to&quot; to focus on
++              periods that have already passed.
++            </p>
++          </div>
++
++          <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
++            <span>
++              <span className="rounded bg-green-100 px-1.5 font-semibold text-green-800">
++                4
++              </span>{" "}
++              Graded (score)
++            </span>
++            <span>
++              <span className="rounded border border-red-300 bg-red-50 px-1.5 font-semibold text-red-600">
++                Missing
++              </span>{" "}
++              Not graded yet
++            </span>
++            <span>— No advisor assigned</span>
++            <span>Off Period disabled</span>
++            <span>
++              {mode === "viewer"
++                ? "You = your team · Adv = Advisor · PO = Project Owner · Click your red Missing to grade that period"
++                : "Adv = Advisor team · PO = Project Owner team · Click a Missing to see who still has to grade · Click a project to open it in Projects"}
++            </span>
++          </div>
++        </>
++      )}
++
++      {body}
++
++      {showSummary && visibleRows.length > 0 && (
++        <p className="text-muted-foreground text-xs">
++          Showing {visibleRows.length} of {configuredRows.length} projects
++          {hiddenComplete > 0 &&
++            missingOnly &&
++            ` · ${hiddenComplete} fully graded ${hiddenComplete === 1 ? "is" : "are"} hidden`}
++          {mode === "viewer" &&
++            " · Click a row or the button to open the grading form for that period"}
++        </p>
++      )}
++    </div>
++  );
++
++  return (
++    <TooltipProvider>
++      {vertical ? (
++        <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
++          <Card className="h-fit lg:sticky lg:top-8">
++            <CardContent className="space-y-4 pt-6">
++              <h3 className="font-semibold">Filters</h3>
++              {filters}
++            </CardContent>
++          </Card>
++          <div className="min-w-0 lg:col-span-3">{content}</div>
++        </div>
++      ) : (
++        content
++      )}
++
++      {/* Admin: who graded what, for one project */}
++      <Dialog
++        open={!!detailRow}
++        onOpenChange={(open) => !open && setDetailRow(null)}
++      >
++        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
++          {detailRow && (
++            <>
++              <DialogHeader>
++                <DialogTitle>{detailRow.project.name}</DialogTitle>
++                <DialogDescription>
++                  {detailRow.project.studentTeamName ?? "No student team"}
++                  {detailRow.project.ownerTeamName &&
++                    ` · PO: ${detailRow.project.ownerTeamName}`}
++                  {` · ${getSemesterLabel(semester)}`}
++                </DialogDescription>
++              </DialogHeader>
++              <div className="space-y-2">
++                {periods.map((p) => {
++                  const cell = detailRow.cells[p.periodNumber];
++                  if (!cell) return null;
++                  return (
++                    <div key={p.periodNumber} className="rounded-lg border p-3">
++                      <p className="mb-2 text-sm font-semibold">
++                        Period {p.periodNumber}
++                        <span className="text-muted-foreground ml-2 font-normal">
++                          Week {p.weekStart}–{p.weekEnd}
++                        </span>
++                      </p>
++                      {(["advisor", "owner"] as const).map((side) => (
++                        <div
++                          key={side}
++                          className="flex items-start justify-between gap-3 py-1 text-sm"
++                        >
++                          <div className="min-w-0">
++                            <p className="font-medium">{SIDE_NAME[side]}</p>
++                            <p className="text-muted-foreground text-xs">
++                              {cellDetail(cell[side], side)}
++                            </p>
++                          </div>
++                          <CellValue cell={cell[side]} />
++                        </div>
++                      ))}
++                    </div>
++                  );
++                })}
++              </div>
++              <DialogFooter>
++                <Button variant="outline" asChild>
++                  <Link
++                    href={`/admin/projects?search=${encodeURIComponent(detailRow.project.name)}`}
++                  >
++                    Open in Projects
++                    <ExternalLinkIcon className="size-4" />
++                  </Link>
++                </Button>
++              </DialogFooter>
++            </>
++          )}
++        </DialogContent>
++      </Dialog>
++    </TooltipProvider>
++  );
++}
+diff --git a/src/components/grading-status/useGradingStatus.ts b/src/components/grading-status/useGradingStatus.ts
+new file mode 100644
+index 0000000..eecc9a3
+--- /dev/null
++++ b/src/components/grading-status/useGradingStatus.ts
+@@ -0,0 +1,166 @@
++"use client";
++
++import type {
++  GradingPeriodWithGrades,
++  Semester,
++} from "@/types/api/v1/biweekly-grading";
++import { getProjectBiWeeklyGradingQueryOptions } from "@/utils/api/functions/query/biweekly-grading";
++import { useQueries } from "@tanstack/react-query";
++
++export type GradeSide = "advisor" | "owner";
++
++export type GradeCell =
++  | { kind: "graded"; score: number; by: string | null; at: string }
++  | { kind: "missing" }
++  | { kind: "no-advisor" }
++  | { kind: "off" };
++
++export interface StatusPeriod {
++  periodNumber: number;
++  weekStart: number;
++  weekEnd: number;
++}
++
++export interface GradingStatusRow {
++  project: ProjectOverviewRow;
++  /** Which side the signed-in user grades for this project (null for admins) */
++  viewerSide: GradeSide | null;
++  cells: Record<number, { advisor: GradeCell; owner: GradeCell }>;
++  error: "not-configured" | "error" | null;
++}
++
++const toCell = (
++  grade: GradingPeriodWithGrades["reviewerGrade"],
++  enabled: boolean,
++  expected: boolean,
++): GradeCell => {
++  if (grade) {
++    return {
++      kind: "graded",
++      score: grade.score,
++      by: grade.submittedBy?.name ?? null,
++      at: grade.updatedAt ?? grade.lastUpdated,
++    };
++  }
++  if (!enabled) return { kind: "off" };
++  if (!expected) return { kind: "no-advisor" };
++  return { kind: "missing" };
++};
++
++const httpStatus = (error: unknown) =>
++  (error as { response?: { status?: number } } | null)?.response?.status;
++
++/**
++ * Loads bi-weekly grades for each project (one request per project, same
++ * endpoint as the project's Bi-Weekly Grading tab) and turns them into a
++ * project × period grid of "graded / missing / no advisor / off" cells.
++ */
++export function useGradingStatus({
++  projects,
++  semester,
++  enabled = true,
++}: {
++  projects: Array<ProjectOverviewRow>;
++  semester: Semester | undefined;
++  enabled?: boolean;
++}) {
++  const queries = useQueries({
++    queries: projects.map((project) => ({
++      ...getProjectBiWeeklyGradingQueryOptions({
++        projectId: project.id,
++        semester,
++      }),
++      enabled: enabled && !!semester,
++    })),
++  });
++
++  const periodsByNumber = new Map<number, StatusPeriod>();
++  const rows: Array<GradingStatusRow> = projects.map((project, index) => {
++    const query = queries[index];
++    const viewerSide: GradeSide | null =
++      project.relation === "REVIEWING"
++        ? "advisor"
++        : project.relation === "OWNED"
++          ? "owner"
++          : null;
++
++    if (query?.isError) {
++      return {
++        project,
++        viewerSide,
++        cells: {},
++        error: httpStatus(query.error) === 404 ? "not-configured" : "error",
++      };
++    }
++
++    const periods = query?.data?.data?.gradingPeriods ?? [];
++    const advisorExpected = project.advisorNames.length > 0;
++    const cells: GradingStatusRow["cells"] = {};
++    for (const period of periods) {
++      if (!periodsByNumber.has(period.periodNumber)) {
++        periodsByNumber.set(period.periodNumber, {
++          periodNumber: period.periodNumber,
++          weekStart: period.weekStart,
++          weekEnd: period.weekEnd,
++        });
++      }
++      cells[period.periodNumber] = {
++        advisor: toCell(
++          period.reviewerGrade,
++          period.isEnabled,
++          advisorExpected,
++        ),
++        owner: toCell(period.projectOwnerGrade, period.isEnabled, true),
++      };
++    }
++    return { project, viewerSide, cells, error: null };
++  });
++
++  const settled = queries.filter((q) => !q.isLoading && !q.isPending);
++  const isLoading =
++    enabled && !!semester && projects.length > 0 && settled.length === 0;
++  const isFetching = queries.some((q) => q.isFetching);
++  const notConfigured =
++    rows.length > 0 && rows.every((row) => row.error === "not-configured");
++
++  return {
++    rows,
++    periods: [...periodsByNumber.values()].sort(
++      (a, b) => a.periodNumber - b.periodNumber,
++    ),
++    isLoading,
++    isFetching,
++    notConfigured,
++  };
++}
++
++/** Number of missing grades for one side, counting periods up to `upTo` */
++export const countMissing = (
++  row: GradingStatusRow,
++  side: GradeSide,
++  upTo: number,
++) =>
++  Object.entries(row.cells).filter(
++    ([number, cell]) => Number(number) <= upTo && cell[side].kind === "missing",
++  ).length;
++
++/** First period (lowest number, up to `upTo`) still missing a grade for `side` */
++export const firstMissingPeriod = (
++  row: GradingStatusRow,
++  side: GradeSide,
++  upTo: number,
++) => {
++  const numbers = Object.keys(row.cells)
++    .map(Number)
++    .filter((n) => n <= upTo && row.cells[n][side].kind === "missing")
++    .sort((a, b) => a - b);
++  return numbers[0] ?? null;
++};
++
++/** Link to a project's Bi-Weekly Grading tab with one period's form open */
++export const gradePeriodHref = (
++  projectId: string,
++  semester: Semester,
++  periodNumber: number,
++) =>
++  `/projects/${projectId}?tab=biweekly-grading&semester=${semester}&period=${periodNumber}`;
+diff --git a/src/components/milestones/FeedbackForm.tsx b/src/components/milestones/FeedbackForm.tsx
+index 25204da..0500d70 100644
+--- a/src/components/milestones/FeedbackForm.tsx
++++ b/src/components/milestones/FeedbackForm.tsx
+@@ -1,32 +1,30 @@
+ "use client";
+ 
++import { Badge } from "@/components/ui/shadcn/badge";
+ import { Button } from "@/components/ui/shadcn/button";
+ import {
+   Card,
+   CardContent,
++  CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/shadcn/card";
+ import { Label } from "@/components/ui/shadcn/label";
+-import {
+-  Select,
+-  SelectContent,
+-  SelectItem,
+-  SelectTrigger,
+-  SelectValue,
+-} from "@/components/ui/shadcn/select";
+ import { Textarea } from "@/components/ui/shadcn/textarea";
+ import { BackendRouteTargets } from "@/constants/routes/Backend";
+ import { createMilestoneFeedback } from "@/utils/api/functions/mutate/milestones/createMilestoneFeedback";
++import { deleteMilestoneFeedback } from "@/utils/api/functions/mutate/milestones/deleteMilestoneFeedback";
+ import { updateMilestoneFeedback } from "@/utils/api/functions/mutate/milestones/updateMilestoneFeedback";
+-import { useMutation } from "@tanstack/react-query";
++import { useMutation, useQueryClient } from "@tanstack/react-query";
+ import { useState } from "react";
+ import { toast } from "sonner";
+ 
++type Decision = "APPROVE" | "REJECT" | "REQUEST_CHANGES";
++
+ interface MilestoneFeedbackWithUser {
+   id: string;
+   comment: string;
+-  approvalDecision: "APPROVE" | "REJECT" | "REQUEST_CHANGES";
++  approvalDecision: Decision;
+   user: {
+     id: string;
+     name: string;
+@@ -40,31 +38,82 @@ interface FeedbackFormProps {
+   milestoneId: string;
+   existingFeedback?: MilestoneFeedbackWithUser;
+   onSuccess?: () => void;
++  /** Every advisor's decision so far, shown under the buttons */
++  decisions?: Array<{
++    id: string;
++    name: string;
++    decision: Decision | "PENDING";
++    isYou: boolean;
++  }>;
+ }
+ 
++const DECISION_BADGE: Record<Decision, { label: string; className: string }> = {
++  APPROVE: { label: "Approved", className: "bg-green-100 text-green-800" },
++  REQUEST_CHANGES: {
++    label: "Changes requested",
++    className: "bg-amber-100 text-amber-800",
++  },
++  REJECT: { label: "Rejected", className: "bg-red-100 text-red-800" },
++};
++
++/**
++ * The advisor's decision on the whole milestone: two clear buttons
++ * (Request changes / Approve) plus an optional note. Comments on a single
++ * week go in the weekly update cards instead.
++ */
+ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
+   projectId,
+   milestoneId,
+   existingFeedback,
+   onSuccess,
++  decisions = [],
+ }) => {
+-  const [comment, setComment] = useState(existingFeedback?.comment || "");
+-  const [approvalDecision, setApprovalDecision] = useState<
+-    "APPROVE" | "REJECT" | "REQUEST_CHANGES"
+-  >(existingFeedback?.approvalDecision || "APPROVE");
++  const [note, setNote] = useState(existingFeedback?.comment || "");
++  const [isChanging, setIsChanging] = useState(false);
++  const queryClient = useQueryClient();
+ 
+   const createMutation = useMutation({
+     mutationFn: createMilestoneFeedback,
+     meta: {
+       toast: {
+         id: "create-feedback",
+-        loading: "Submitting feedback...",
+-        success: "Feedback submitted successfully",
+-        error: "Failed to submit feedback",
++        loading: "Saving your decision...",
++        success: "Decision saved",
++        error: "Failed to save your decision",
+       },
+       invalidateQueries: [BackendRouteTargets.PROJECT_MILESTONE_FEEDBACK],
+     },
+-    onSuccess,
++    onSuccess: (res, vars) => {
++      setIsChanging(false);
++      onSuccess?.();
++      const feedbackId = res.data?.id;
++      if (!feedbackId) return;
++      // Same toast id as the "Decision saved" toast, now with an Undo button
++      toast.success("Decision saved", {
++        id: "create-feedback",
++        action: {
++          label: "Undo",
++          onClick: async () => {
++            try {
++              await deleteMilestoneFeedback({
++                projectId: vars.projectId,
++                milestoneId: vars.milestoneId,
++                feedbackId,
++              });
++              toast.success("Decision undone");
++              queryClient.invalidateQueries({
++                queryKey: [BackendRouteTargets.PROJECT_MILESTONE_FEEDBACK],
++              });
++              onSuccess?.();
++            } catch {
++              toast.error(
++                "Couldn't undo. Please change your decision instead.",
++              );
++            }
++          },
++        },
++      });
++    },
+   });
+ 
+   const updateMutation = useMutation({
+@@ -72,26 +121,23 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
+     meta: {
+       toast: {
+         id: "update-feedback",
+-        loading: "Updating feedback...",
+-        success: "Feedback updated successfully",
+-        error: "Failed to update feedback",
++        loading: "Saving your decision...",
++        success: "Decision updated",
++        error: "Failed to update your decision",
+       },
+       invalidateQueries: [BackendRouteTargets.PROJECT_MILESTONE_FEEDBACK],
+     },
+-    onSuccess,
++    onSuccess: () => {
++      setIsChanging(false);
++      onSuccess?.();
++    },
+   });
+ 
+-  const handleSubmit = (e: React.FormEvent) => {
+-    e.preventDefault();
+-
+-    // Validate comment requirement for negative decisions
+-    if (
+-      (approvalDecision === "REJECT" ||
+-        approvalDecision === "REQUEST_CHANGES") &&
+-      comment.trim().length < 10
+-    ) {
++  const decide = (decision: Decision) => {
++    // The team needs to know what to change
++    if (decision === "REQUEST_CHANGES" && note.trim().length < 10) {
+       toast.error(
+-        "Detailed comment required for reject/request changes (minimum 10 characters).",
++        "Please write what the team should change (at least 10 characters).",
+       );
+       return;
+     }
+@@ -99,87 +145,124 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
+     const data = {
+       projectId,
+       milestoneId,
+-      comment: comment.trim(),
+-      approvalDecision,
++      // The API needs a comment; an approval without a note says "Approved"
++      comment: note.trim() || "Approved",
++      approvalDecision: decision,
+     };
+ 
+     if (existingFeedback) {
+-      updateMutation.mutate({
+-        ...data,
+-        feedbackId: existingFeedback.id,
+-      });
++      updateMutation.mutate({ ...data, feedbackId: existingFeedback.id });
+     } else {
+       createMutation.mutate(data);
+     }
+   };
+ 
+   const isLoading = createMutation.isPending || updateMutation.isPending;
+-  const requiresComment = approvalDecision !== "APPROVE";
++  const showForm = !existingFeedback || isChanging;
++  const badge = existingFeedback
++    ? DECISION_BADGE[existingFeedback.approvalDecision]
++    : null;
+ 
+   return (
+     <Card>
+       <CardHeader>
+-        <CardTitle>
+-          {existingFeedback ? "Update Your Feedback" : "Provide Feedback"}
++        <CardTitle className="flex flex-wrap items-center gap-2">
++          Milestone decision
++          {badge && <Badge className={badge.className}>{badge.label}</Badge>}
+         </CardTitle>
++        <CardDescription>
++          Approve when the whole milestone is done. To give feedback on a single
++          week, comment on that week&apos;s update.
++        </CardDescription>
+       </CardHeader>
+-      <CardContent>
+-        <form onSubmit={handleSubmit} className="space-y-4">
+-          {/* Approval Decision */}
+-          <div>
+-            <Label className="text-sm font-medium">Decision</Label>
+-            <Select
+-              value={approvalDecision}
+-              onValueChange={(
+-                value: "APPROVE" | "REJECT" | "REQUEST_CHANGES",
+-              ) => setApprovalDecision(value)}
++      <CardContent className="space-y-3">
++        {!showForm && existingFeedback ? (
++          <>
++            <p className="bg-secondary rounded p-2 text-sm break-words whitespace-pre-line">
++              {existingFeedback.comment}
++            </p>
++            <Button
++              variant="outline"
++              size="sm"
++              onClick={() => setIsChanging(true)}
+             >
+-              <SelectTrigger className="mt-2">
+-                <SelectValue />
+-              </SelectTrigger>
+-              <SelectContent>
+-                <SelectItem value="APPROVE">Approve</SelectItem>
+-                <SelectItem value="REQUEST_CHANGES">Request Changes</SelectItem>
+-                <SelectItem value="REJECT">Reject</SelectItem>
+-              </SelectContent>
+-            </Select>
+-          </div>
+-
+-          {/* Comment */}
+-          <div>
+-            <Label className="text-sm font-medium">
+-              Comment{" "}
+-              {requiresComment && <span className="text-red-500">*</span>}
+-            </Label>
+-            <Textarea
+-              value={comment}
+-              onChange={(e) => setComment(e.target.value)}
+-              required={requiresComment}
+-              minLength={requiresComment ? 10 : 1}
+-              className="mt-2"
+-              rows={4}
+-              placeholder={
+-                requiresComment
+-                  ? "Please provide detailed feedback explaining your decision..."
+-                  : "Add any additional comments..."
+-              }
+-            />
+-            {requiresComment && (
+-              <p className="text-muted-foreground mt-1 text-sm">
+-                Detailed comment required for reject/request changes (min 10
+-                characters)
++              Change decision
++            </Button>
++          </>
++        ) : (
++          <>
++            <div className="space-y-2">
++              <Label htmlFor="decision-note" className="text-sm font-medium">
++                Note to the team (optional)
++              </Label>
++              <Textarea
++                id="decision-note"
++                value={note}
++                onChange={(e) => setNote(e.target.value)}
++                rows={3}
++                placeholder="e.g. Please add error codes first"
++              />
++              <p className="text-muted-foreground text-xs">
++                Required when you request changes.
+               </p>
+-            )}
+-          </div>
++            </div>
++            <div className="flex flex-wrap justify-end gap-2">
++              {isChanging && (
++                <Button
++                  variant="ghost"
++                  size="sm"
++                  onClick={() => {
++                    setIsChanging(false);
++                    setNote(existingFeedback?.comment || "");
++                  }}
++                >
++                  Cancel
++                </Button>
++              )}
++              <Button
++                variant="outline"
++                size="sm"
++                disabled={isLoading}
++                onClick={() => decide("REQUEST_CHANGES")}
++              >
++                Request changes
++              </Button>
++              <Button
++                size="sm"
++                disabled={isLoading}
++                onClick={() => decide("APPROVE")}
++              >
++                Approve
++              </Button>
++            </div>
++          </>
++        )}
+ 
+-          <Button type="submit" disabled={isLoading} className="w-full">
+-            {isLoading
+-              ? "Submitting..."
+-              : existingFeedback
+-                ? "Update Feedback"
+-                : "Submit Feedback"}
+-          </Button>
+-        </form>
++        {decisions.length > 0 && (
++          <div className="space-y-2 border-t pt-3">
++            <p className="text-muted-foreground text-xs">Advisor decisions</p>
++            {decisions.map((d) => {
++              const item =
++                d.decision === "PENDING" ? null : DECISION_BADGE[d.decision];
++              return (
++                <div
++                  key={d.id}
++                  className="flex items-center justify-between gap-2 text-sm"
++                >
++                  <span className="min-w-0 truncate">
++                    {d.name}
++                    {d.isYou && " (you)"}
++                  </span>
++                  {item ? (
++                    <Badge className={item.className}>{item.label}</Badge>
++                  ) : (
++                    <Badge variant="outline">Pending</Badge>
++                  )}
++                </div>
++              );
++            })}
++          </div>
++        )}
+       </CardContent>
+     </Card>
+   );
+diff --git a/src/components/milestones/MilestoneTimeline.tsx b/src/components/milestones/MilestoneTimeline.tsx
+index 4a8e703..205a44b 100644
+--- a/src/components/milestones/MilestoneTimeline.tsx
++++ b/src/components/milestones/MilestoneTimeline.tsx
+@@ -103,9 +103,6 @@ export const MilestoneTimeline = ({
+   const [expandedMilestones, setExpandedMilestones] = useState<Set<string>>(
+     new Set(),
+   );
+-  const [visibleFeedback, setVisibleFeedback] = useState<Set<string>>(
+-    new Set(),
+-  );
+ 
+   const toggleExpandedMilestone = (milestoneId: string) => {
+     setExpandedMilestones((prev) => {
+@@ -119,18 +116,6 @@ export const MilestoneTimeline = ({
+     });
+   };
+ 
+-  const toggleFeedbackVisibility = (updateId: string) => {
+-    setVisibleFeedback((prev) => {
+-      const next = new Set(prev);
+-      if (next.has(updateId)) {
+-        next.delete(updateId);
+-      } else {
+-        next.add(updateId);
+-      }
+-      return next;
+-    });
+-  };
+-
+   const handleDeleteMilestone = async (milestone: Milestone) => {
+     try {
+       const response = await deleteMilestone(projectId, milestone.id);
+@@ -235,17 +220,17 @@ export const MilestoneTimeline = ({
+                                 "size-5",
+                               )}
+                               <div className="min-w-0 flex-1">
+-                                <div className="mb-2 flex items-center gap-2">
++                                <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+                                   <Link
+                                     href={`/projects/${projectId}/milestones/${milestone.id}`}
+-                                    className="hover:underline"
++                                    className="min-w-0 flex-1 basis-48 hover:underline"
+                                   >
+-                                    <h3 className="text-lg font-semibold">
++                                    <h3 className="text-lg font-semibold break-words">
+                                       {milestone.name}
+                                     </h3>
+                                   </Link>
+                                   {canEdit && (
+-                                    <div className="flex gap-1">
++                                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                       <Button
+                                         variant="ghost"
+                                         size="sm"
+@@ -280,7 +265,7 @@ export const MilestoneTimeline = ({
+                                         <Button
+                                           variant="outline"
+                                           size="sm"
+-                                          className="h-6 px-2 text-xs"
++                                          className="h-8 px-3 text-xs"
+                                           title="Add Weekly Update"
+                                           onClick={() =>
+                                             setUpdatingMilestone(milestone)
+@@ -401,52 +386,22 @@ export const MilestoneTimeline = ({
+                                               </p>
+                                             </div>
+ 
+-                                            {/* Lazy-loaded Feedback Component */}
+-                                            {showComments &&
+-                                              (visibleFeedback.has(
+-                                                update.id,
+-                                              ) ? (
+-                                                <div>
+-                                                  <button
+-                                                    type="button"
+-                                                    onClick={() =>
+-                                                      toggleFeedbackVisibility(
+-                                                        update.id,
+-                                                      )
+-                                                    }
+-                                                    className="text-muted-foreground mb-1 text-xs hover:underline"
+-                                                  >
+-                                                    Hide feedback
+-                                                  </button>
+-                                                  <MilestoneUpdateFeedback
+-                                                    projectId={projectId}
+-                                                    milestoneId={milestone.id}
+-                                                    updateId={update.id}
+-                                                    updateTitle={update.title}
+-                                                    updateContent={
+-                                                      update.content
+-                                                    }
+-                                                    week={update.week}
+-                                                    isReviewer={isReviewer}
+-                                                    isProjectOwner={
+-                                                      isProjectOwner
+-                                                    }
+-                                                    isArchived={isArchived}
+-                                                  />
+-                                                </div>
+-                                              ) : (
+-                                                <button
+-                                                  type="button"
+-                                                  onClick={() =>
+-                                                    toggleFeedbackVisibility(
+-                                                      update.id,
+-                                                    )
+-                                                  }
+-                                                  className="text-xs text-blue-600 hover:underline"
+-                                                >
+-                                                  Show feedback
+-                                                </button>
+-                                              ))}
++                                            {/* Comments show right under each update for
++                                                everyone; advisors and project owners can
++                                                write straight in the box */}
++                                            {showComments && (
++                                              <MilestoneUpdateFeedback
++                                                projectId={projectId}
++                                                milestoneId={milestone.id}
++                                                updateId={update.id}
++                                                updateTitle={update.title}
++                                                updateContent={update.content}
++                                                week={update.week}
++                                                isReviewer={isReviewer}
++                                                isProjectOwner={isProjectOwner}
++                                                isArchived={isArchived}
++                                              />
++                                            )}
+                                           </div>
+                                         ))}
+                                         {milestone.updates.length > 2 && (
+diff --git a/src/components/milestones/MilestoneUpdateFeedback.tsx b/src/components/milestones/MilestoneUpdateFeedback.tsx
+index cdd872e..4f14cea 100644
+--- a/src/components/milestones/MilestoneUpdateFeedback.tsx
++++ b/src/components/milestones/MilestoneUpdateFeedback.tsx
+@@ -8,17 +8,25 @@ import {
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/shadcn/card";
+-import { Input } from "@/components/ui/shadcn/input";
+ import { Textarea } from "@/components/ui/shadcn/textarea";
+ import { createMilestoneUpdateComment } from "@/utils/api/functions/mutate/milestones/createMilestoneUpdateComment";
+ import { updateMilestoneUpdateComment } from "@/utils/api/functions/mutate/milestones/updateMilestoneUpdateComment";
+ import { getMilestoneUpdateCommentsQueryOptions } from "@/utils/api/functions/query/milestones/getMilestoneUpdateComments";
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { formatDistanceToNow } from "date-fns";
+ import { CheckIcon, MessageSquareIcon } from "lucide-react";
+ import { useSession } from "next-auth/react";
+ import { useEffect, useState } from "react";
+ import { toast } from "sonner";
+ 
++// Who wrote a comment, shown next to their name
++const ROLE_LABEL: Record<string, string> = {
++  PROFESSOR: "Advisor",
++  EXTERNAL: "Project Owner",
++  ADMIN: "Admin",
++  STUDENT: "Student",
++};
++
+ interface MilestoneUpdateFeedbackProps {
+   projectId: string;
+   milestoneId: string;
+@@ -44,8 +52,8 @@ export const MilestoneUpdateFeedback: React.FC<
+   isProjectOwner = false,
+   isArchived = false,
+ }) => {
+-  const [isExpanded, setIsExpanded] = useState(false);
+-  const [title, setTitle] = useState("");
++  // Editing an existing comment; a new comment is written straight in the box
++  const [isEditing, setIsEditing] = useState(false);
+   const [content, setContent] = useState("");
+   const [isSubmitting, setIsSubmitting] = useState(false);
+ 
+@@ -66,49 +74,37 @@ export const MilestoneUpdateFeedback: React.FC<
+     (comment) => comment.userId === session?.user?.id,
+   );
+ 
+-  // Update form when comment data changes
++  // Keep the box in sync with the saved comment
+   useEffect(() => {
+-    if (currentUserComment) {
+-      setTitle(currentUserComment.title);
+-      setContent(currentUserComment.content);
+-    } else {
+-      // Reset form when no comment exists
+-      setTitle("");
+-      setContent("");
+-    }
++    setContent(currentUserComment?.content ?? "");
+   }, [currentUserComment]);
+ 
+   const handleSubmit = async () => {
+-    if (!title.trim() || !content.trim()) {
+-      return; // Both title and content are required
+-    }
++    if (!content.trim()) return;
+ 
+     setIsSubmitting(true);
+     try {
+       if (currentUserComment) {
+-        // Update existing comment
+         await updateMilestoneUpdateComment({
+           projectId,
+           milestoneId,
+           updateId,
+           commentId: currentUserComment.id,
+-          title: title.trim(),
++          title: currentUserComment.title || `Week ${week} comment`,
+           content: content.trim(),
+         });
+-        toast.success("Comment updated successfully");
++        toast.success("Comment updated");
+       } else {
+-        // Create new comment
+         await createMilestoneUpdateComment({
+           projectId,
+           milestoneId,
+           updateId,
+-          title: title.trim(),
++          title: `Week ${week} comment`,
+           content: content.trim(),
+         });
+-        toast.success("Comment submitted successfully");
++        toast.success("Comment sent to the team");
+       }
+ 
+-      // Refetch comments to update the UI
+       await queryClient.invalidateQueries({
+         queryKey: [
+           "milestone-update-comments",
+@@ -117,193 +113,118 @@ export const MilestoneUpdateFeedback: React.FC<
+           updateId,
+         ],
+       });
+-
+-      setIsExpanded(false);
+-      // Don't reset form when editing - keep current values
+-      if (!currentUserComment) {
+-        setTitle("");
+-        setContent("");
+-      }
++      setIsEditing(false);
+     } catch (error) {
+       console.error("Error submitting comment:", error);
+-      toast.error("Failed to submit comment");
++      toast.error("Failed to send comment");
+     } finally {
+       setIsSubmitting(false);
+     }
+   };
+ 
+-  const handleCancel = () => {
+-    setIsExpanded(false);
+-    setTitle(currentUserComment?.title || "");
+-    setContent(currentUserComment?.content || "");
+-  };
+-
+-  // Show for reviewers, project owners, and students (students can only view)
+-  // Students will have neither isReviewer nor isProjectOwner, but should still see comments
+-  const canView = true; // Always show for viewing
+-  const canEdit = (isReviewer || isProjectOwner) && !isArchived; // Only allow editing for reviewers/owners, disabled when archived
+-
+-  // Students can view all comments but not edit
++  // Students can read comments; advisors and project owners can write them
++  const canEdit = (isReviewer || isProjectOwner) && !isArchived;
+   const isStudent = !isReviewer && !isProjectOwner;
+-
+-  if (!canView) {
+-    return null;
+-  }
++  const showBox = canEdit && (!currentUserComment || isEditing);
+ 
+   return (
+-    <Card className={currentUserComment ? "bg-muted" : ""}>
+-      <CardHeader className="pb-3">
+-        <CardTitle className="flex items-center justify-between text-sm">
+-          <div className="flex items-center gap-2">
+-            <MessageSquareIcon className="text-primary size-4" />
+-            <span>Week {week} Comment</span>
+-            {currentUserComment && (
+-              <Badge className="bg-green-100 text-green-800">Commented</Badge>
+-            )}
+-          </div>
+-          {canEdit && (
+-            <Button
+-              variant="default"
+-              size="sm"
+-              onClick={() => setIsExpanded(!isExpanded)}
+-              className="bg-primary text-primary-foreground h-6 px-2 text-xs"
+-            >
+-              {isExpanded
+-                ? "Cancel"
+-                : currentUserComment
+-                  ? "Edit Comment"
+-                  : "Add Comment"}
+-            </Button>
++    <Card className="gap-3 py-4">
++      <CardHeader className="px-4">
++        <CardTitle className="flex items-center gap-2 text-sm">
++          <MessageSquareIcon className="text-primary size-4" />
++          <span>Comments ({comments.length})</span>
++          {currentUserComment && (
++            <Badge className="bg-green-100 text-green-800">Commented</Badge>
+           )}
+         </CardTitle>
+       </CardHeader>
+ 
+-      {isExpanded && (
+-        <CardContent className="pt-0">
+-          <div className="space-y-4">
+-            {/* Update Summary */}
+-            <div className="bg-secondary rounded p-3">
+-              <div className="text-foreground mb-2 text-xs font-medium">
+-                Update Summary
+-              </div>
+-              <div className="text-sm font-medium">{updateTitle}</div>
+-              <p className="text-muted-foreground line-clamp-2 text-xs">
+-                {updateContent}
++      <CardContent className="space-y-3 px-4">
++        {comments.length > 0
++          ? comments.map((comment) => {
++              const isOwn = comment.id === currentUserComment?.id;
++              if (isOwn && isEditing) return null;
++              return (
++                <div key={comment.id} className="space-y-1">
++                  <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
++                    {isOwn && <CheckIcon className="size-3 text-green-600" />}
++                    <span className="font-medium">
++                      {isOwn ? "You" : comment.user?.name || "Unknown User"}
++                    </span>
++                    {comment.user?.userType &&
++                      ROLE_LABEL[comment.user.userType] && (
++                        <>
++                          <span>·</span>
++                          <span>{ROLE_LABEL[comment.user.userType]}</span>
++                        </>
++                      )}
++                    <span>·</span>
++                    <span title={new Date(comment.createdAt).toLocaleString()}>
++                      {formatDistanceToNow(new Date(comment.createdAt), {
++                        addSuffix: true,
++                      })}
++                    </span>
++                    {isOwn && canEdit && (
++                      <button
++                        type="button"
++                        className="text-primary ml-auto font-medium hover:underline"
++                        onClick={() => setIsEditing(true)}
++                      >
++                        Edit comment
++                      </button>
++                    )}
++                  </div>
++                  <p className="bg-secondary rounded p-2 text-sm break-words whitespace-pre-line">
++                    {comment.content}
++                  </p>
++                </div>
++              );
++            })
++          : !showBox && (
++              <p className="text-muted-foreground text-xs">
++                {isStudent
++                  ? "No comments yet from advisors or project owners."
++                  : "No comments yet."}
+               </p>
+-            </div>
+-
+-            {/* Comment Form */}
+-            <div className="space-y-3">
+-              <div className="mb-2">
+-                <h4 className="text-foreground text-sm font-medium">
+-                  {currentUserComment ? "Edit Your Comment" : "Add New Comment"}
+-                </h4>
+-              </div>
+-              <div>
+-                <label className="text-foreground text-xs font-medium">
+-                  Comment Title *
+-                </label>
+-                <Input
+-                  value={title}
+-                  onChange={(e) => setTitle(e.target.value)}
+-                  placeholder="Brief title for your review comment"
+-                  className="mt-1 h-8 text-xs"
+-                  required
+-                />
+-              </div>
+-
+-              <div>
+-                <label className="text-foreground text-xs font-medium">
+-                  Review Comment *
+-                </label>
+-                <Textarea
+-                  value={content}
+-                  onChange={(e) => setContent(e.target.value)}
+-                  placeholder="Provide your review feedback, suggestions, or approval for this weekly update"
+-                  className="mt-1 min-h-[80px] text-xs"
+-                  required
+-                />
+-                <p className="text-muted-foreground mt-1 text-xs">
+-                  Provide constructive feedback to help students improve their
+-                  work
+-                </p>
+-              </div>
++            )}
+ 
+-              <div className="flex gap-2">
+-                <Button
+-                  onClick={handleSubmit}
+-                  disabled={isSubmitting || !title.trim() || !content.trim()}
+-                  size="sm"
+-                  className="flex-1 text-xs"
+-                >
+-                  {isSubmitting
+-                    ? "Submitting..."
+-                    : currentUserComment
+-                      ? "Update Comment"
+-                      : "Submit Comment"}
+-                </Button>
++        {showBox && (
++          <div className="space-y-2">
++            <Textarea
++              value={content}
++              onChange={(e) => setContent(e.target.value)}
++              placeholder="Write a comment to the team…"
++              className="min-h-20 text-sm"
++              aria-label={`Comment on week ${week}: ${updateTitle} ${updateContent.slice(0, 40)}`}
++            />
++            <div className="flex justify-end gap-2">
++              {isEditing && (
+                 <Button
+                   variant="outline"
+-                  onClick={handleCancel}
+                   size="sm"
+-                  className="text-xs"
++                  onClick={() => {
++                    setIsEditing(false);
++                    setContent(currentUserComment?.content ?? "");
++                  }}
+                 >
+                   Cancel
+                 </Button>
+-              </div>
++              )}
++              <Button
++                size="sm"
++                onClick={handleSubmit}
++                disabled={isSubmitting || !content.trim()}
++              >
++                {isSubmitting
++                  ? "Sending..."
++                  : isEditing
++                    ? "Save comment"
++                    : "Send comment"}
++              </Button>
+             </div>
+           </div>
+-        </CardContent>
+-      )}
+-
+-      {/* Comment Display Section */}
+-      {!isExpanded && (
+-        <CardContent className="pt-0">
+-          {comments.length > 0 ? (
+-            <div className="space-y-3">
+-              <div className="text-foreground mb-2 text-xs font-medium">
+-                Comments from Advisors & Project Owners
+-              </div>
+-              {comments.map((comment) => {
+-                const isOwn = comment.id === currentUserComment?.id;
+-                return (
+-                  <div key={comment.id} className="space-y-2">
+-                    <div className="text-muted-foreground flex items-center gap-2 text-xs">
+-                      {isOwn && <CheckIcon className="size-3 text-green-600" />}
+-                      <span className="font-medium">
+-                        {isOwn
+-                          ? "Your Comment"
+-                          : comment.user?.name || "Unknown User"}
+-                      </span>
+-                      <span>•</span>
+-                      <span>
+-                        {new Date(comment.createdAt).toLocaleDateString()}
+-                      </span>
+-                    </div>
+-                    <div className="bg-secondary rounded p-2">
+-                      <div className="text-foreground mb-1 text-xs font-medium">
+-                        {comment.title}
+-                      </div>
+-                      <p className="text-muted-foreground line-clamp-2 text-xs">
+-                        {comment.content}
+-                      </p>
+-                    </div>
+-                  </div>
+-                );
+-              })}
+-            </div>
+-          ) : (
+-            <div className="py-2 text-center">
+-              <p className="text-muted-foreground text-xs">
+-                {isStudent
+-                  ? "No comments yet from advisors or project owners."
+-                  : "No comments yet."}{" "}
+-                {canEdit && 'Click "Add Comment" to provide feedback.'}
+-              </p>
+-            </div>
+-          )}
+-        </CardContent>
+-      )}
++        )}
++      </CardContent>
+     </Card>
+   );
+ };
+diff --git a/src/components/projects/AdvisorProjectView.tsx b/src/components/projects/AdvisorProjectView.tsx
+index 9e2edff..203022c 100644
+--- a/src/components/projects/AdvisorProjectView.tsx
++++ b/src/components/projects/AdvisorProjectView.tsx
+@@ -5,18 +5,12 @@ import {
+   MilestoneCalendar,
+   MilestoneGantt,
+   MilestoneKanban,
+-  MilestoneProgressOverview,
+   MilestoneTimeline,
+ } from "@/components/milestones";
+-import { WeightedProgressDisplay } from "@/components/projects/WeightedProgressDisplay";
++import { ProjectWaitingForYou } from "@/components/projects/ProjectWaitingForYou";
+ import { Badge } from "@/components/ui/shadcn/badge";
+ import { Button } from "@/components/ui/shadcn/button";
+-import {
+-  Card,
+-  CardContent,
+-  CardHeader,
+-  CardTitle,
+-} from "@/components/ui/shadcn/card";
++import { Card, CardContent } from "@/components/ui/shadcn/card";
+ import {
+   Tabs,
+   TabsContent,
+@@ -32,11 +26,12 @@ import { useQuery } from "@tanstack/react-query";
+ import {
+   BarChart3,
+   CalendarIcon,
+-  FileTextIcon,
++  ChevronRightIcon,
+   GanttChartIcon,
+   KanbanIcon,
+ } from "lucide-react";
+ import { useSession } from "next-auth/react";
++import Link from "next/link";
+ import { useRouter, useSearchParams } from "next/navigation";
+ import { useEffect, useMemo, useState } from "react";
+ 
+@@ -68,6 +63,7 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+   >("timeline");
+   const weekStartFilter = searchParams.get("weekStart");
+   const weekEndFilter = searchParams.get("weekEnd");
++  const focusPeriod = Number(searchParams.get("period")) || undefined;
+   const semesterFilter = searchParams.get("semester") as
+     | "SEMESTER_1"
+     | "SEMESTER_2"
+@@ -89,6 +85,7 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+       params.delete("weekEnd");
+       params.delete("semester");
+     }
++    params.delete("period");
+     router.replace(`/projects/${projectId}?${params.toString()}`, {
+       scroll: false,
+     });
+@@ -181,6 +178,13 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+             This project is archived. Grading and commenting are disabled.
+           </div>
+         )}
++        <nav className="text-muted-foreground mb-2 flex min-w-0 items-center gap-1 text-sm">
++          <Link href="/manage/projects" className="hover:text-foreground">
++            My Projects
++          </Link>
++          <ChevronRightIcon className="size-4 shrink-0" />
++          <span className="text-foreground truncate">{project.name}</span>
++        </nav>
+         <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+           <div className="flex min-w-0 flex-1 items-center gap-2">
+             <h1 className="text-xl font-semibold break-words sm:text-2xl">
+@@ -200,9 +204,9 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+ 
+         {/* Compact metadata row */}
+         <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+-          <span>Type: {formatEnum(project.type)}</span>
+-          <span>Milestones: {milestones.length}</span>
++          <span>Team: {project.team?.name || "Not assigned yet"}</span>
+           <span>Owner: {project.ownByTeam?.name || "N/A"}</span>
++          <span>Milestones: {milestones.length}</span>
+         </div>
+       </div>
+ 
+@@ -225,57 +229,24 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+         </TabsList>
+ 
+         <TabsContent value="overview" className="space-y-3">
+-          {/* Weighted Progress */}
+-          {project.milestones && milestones.length > 0 && (
+-            <WeightedProgressDisplay
+-              weightedCompletion={project.weightedCompletion || 0}
+-              lastUpdate={project.lastMilestoneUpdate}
+-              size="lg"
+-            />
+-          )}
+-
+-          {/* Milestone Progress Overview */}
+-          {milestones.length > 0 && (
+-            <MilestoneProgressOverview milestones={milestones} />
+-          )}
+-
+-          <Card>
+-            <CardHeader>
+-              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+-                <FileTextIcon className="size-4 sm:size-5" />
+-                Project Details
+-              </CardTitle>
+-            </CardHeader>
+-            <CardContent className="space-y-3">
+-              <div>
+-                <h4 className="mb-2 text-sm font-medium sm:text-base">
+-                  Description
+-                </h4>
+-                <p className="text-muted-foreground text-sm leading-relaxed break-words sm:text-base">
+-                  {project.description}
+-                </p>
+-              </div>
+-
+-              {project.tags && project.tags.length > 0 && (
+-                <div>
+-                  <h4 className="mb-2 text-sm font-medium sm:text-base">
+-                    Tags
+-                  </h4>
+-                  <div className="flex flex-wrap gap-2">
+-                    {project.tags.map((tag) => (
+-                      <Badge
+-                        key={tag.id}
+-                        variant="outline"
+-                        className="text-xs sm:text-sm"
+-                      >
+-                        {tag.name}
+-                      </Badge>
+-                    ))}
+-                  </div>
+-                </div>
+-              )}
+-            </CardContent>
+-          </Card>
++          <ProjectWaitingForYou
++            projectId={projectId}
++            project={project}
++            milestones={milestones}
++            isReviewer={isReviewer}
++            isProjectOwner={isProjectOwnerRole}
++            isArchived={isProjectArchived}
++            onGradePeriod={(periodNumber, semester) => {
++              const params = new URLSearchParams(searchParams.toString());
++              params.set("tab", "biweekly-grading");
++              params.set("semester", semester);
++              params.set("period", String(periodNumber));
++              setActiveTab("biweekly-grading");
++              router.replace(`/projects/${projectId}?${params.toString()}`, {
++                scroll: false,
++              });
++            }}
++          />
+         </TabsContent>
+ 
+         <TabsContent value="milestones" className="space-y-3">
+@@ -468,6 +439,8 @@ export function AdvisorProjectView({ projectId }: AdvisorProjectViewProps) {
+                       canEditProjectOwner: isProjectOwnerRole,
+                     }
+               }
++              focusPeriod={focusPeriod}
++              initialSemester={semesterFilter ?? undefined}
+               onViewMilestones={(weekStart, weekEnd, semester) => {
+                 const params = new URLSearchParams(searchParams.toString());
+                 params.set("tab", "milestones");
+diff --git a/src/components/projects/MilestoneProgressCards.tsx b/src/components/projects/MilestoneProgressCards.tsx
+new file mode 100644
+index 0000000..1a2959f
+--- /dev/null
++++ b/src/components/projects/MilestoneProgressCards.tsx
+@@ -0,0 +1,114 @@
++"use client";
++
++import { format } from "date-fns";
++import { ChevronRightIcon } from "lucide-react";
++import Link from "next/link";
++
++// Colour bands for a milestone's completion
++const band = (percent: number, completed: boolean) => {
++  if (completed || percent >= 100)
++    return {
++      label: "Completed",
++      gradient: "from-emerald-500 to-green-400",
++      text: "from-emerald-600 to-green-500",
++      soft: "from-emerald-50",
++    };
++  if (percent >= 80)
++    return {
++      label: "Almost done",
++      gradient: "from-blue-600 to-sky-400",
++      text: "from-blue-700 to-sky-500",
++      soft: "from-blue-50",
++    };
++  if (percent >= 40)
++    return {
++      label: "In progress",
++      gradient: "from-orange-500 to-amber-400",
++      text: "from-orange-600 to-amber-500",
++      soft: "from-orange-50",
++    };
++  return {
++    label: "Just started",
++    gradient: "from-red-500 to-rose-400",
++    text: "from-red-600 to-rose-500",
++    soft: "from-red-50",
++  };
++};
++
++/**
++ * One colourful card per milestone with its completion %, instead of a
++ * progress bar. Click a card to open the milestone.
++ */
++export function MilestoneProgressCards({
++  projectId,
++  milestones,
++}: {
++  projectId: string;
++  milestones: Array<Milestone>;
++}) {
++  if (milestones.length === 0) return null;
++  const now = new Date();
++  // Many milestones → smaller text so every card still fits on one row
++  const compact = milestones.length >= 5;
++
++  return (
++    <div className="space-y-2">
++      <h3 className="text-sm font-semibold">Milestone progress</h3>
++      {/* Always one row: cards share the width equally. On a narrow screen
++          the row scrolls sideways instead of wrapping. */}
++      <div className="overflow-x-auto pb-1">
++        <div
++          className="grid gap-2"
++          style={{
++            gridTemplateColumns: `repeat(${milestones.length}, minmax(7rem, 1fr))`,
++          }}
++        >
++          {milestones.map((m) => {
++            const completed = m.status === "COMPLETED";
++            // A completed milestone is 100% even if the team never moved the slider
++            const percent = completed
++              ? 100
++              : Math.round(m.completionPercentage ?? 0);
++            const overdue = !completed && new Date(m.dueDate) < now;
++            const c = band(percent, completed);
++            return (
++              <Link
++                key={m.id}
++                href={`/projects/${projectId}/milestones/${m.id}`}
++                className={`group relative min-w-0 overflow-hidden rounded-xl border bg-gradient-to-br ${c.soft} to-white ${compact ? "p-3" : "p-4"} shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${overdue ? "ring-2 ring-red-400" : ""}`}
++              >
++                {/* Colour strip */}
++                <div
++                  className={`absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r ${c.gradient}`}
++                />
++                <div className="flex items-start justify-between gap-2">
++                  <p
++                    className={`line-clamp-2 font-medium break-words ${compact ? "text-xs" : "text-sm"}`}
++                    title={m.name}
++                  >
++                    {m.name}
++                  </p>
++                  <ChevronRightIcon className="text-muted-foreground group-hover:text-primary size-4 shrink-0" />
++                </div>
++                <p
++                  className={`mt-2 bg-gradient-to-r ${c.text} bg-clip-text font-bold text-transparent ${compact ? "text-2xl" : "text-3xl"}`}
++                >
++                  {percent}%
++                </p>
++                <p className="text-muted-foreground mt-1 truncate text-xs">
++                  {overdue ? (
++                    <span className="font-medium text-red-600">
++                      Overdue · due {format(new Date(m.dueDate), "MMM d")}
++                    </span>
++                  ) : (
++                    `${c.label} · due ${format(new Date(m.dueDate), "MMM d")}`
++                  )}
++                </p>
++              </Link>
++            );
++          })}
++        </div>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/components/projects/ProjectOverviewTable.tsx b/src/components/projects/ProjectOverviewTable.tsx
+index d6d1d4d..cbff559 100644
+--- a/src/components/projects/ProjectOverviewTable.tsx
++++ b/src/components/projects/ProjectOverviewTable.tsx
+@@ -1,7 +1,21 @@
+ "use client";
+ 
+ import { Badge } from "@/components/ui/shadcn/badge";
++import { Button } from "@/components/ui/shadcn/button";
++import {
++  Card,
++  CardContent,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/shadcn/card";
++import { Checkbox } from "@/components/ui/shadcn/checkbox";
++import {
++  Collapsible,
++  CollapsibleContent,
++  CollapsibleTrigger,
++} from "@/components/ui/shadcn/collapsible";
+ import { Input } from "@/components/ui/shadcn/input";
++import { Label } from "@/components/ui/shadcn/label";
+ import {
+   Select,
+   SelectContent,
+@@ -9,6 +23,7 @@ import {
+   SelectTrigger,
+   SelectValue,
+ } from "@/components/ui/shadcn/select";
++import { Separator } from "@/components/ui/shadcn/separator";
+ import {
+   Table,
+   TableBody,
+@@ -20,9 +35,16 @@ import {
+ import { getProjectsOverviewQueryOptions } from "@/utils/api/functions/query/projects/getProjectsOverview";
+ import { useQuery } from "@tanstack/react-query";
+ import { differenceInDays, formatDistanceToNow } from "date-fns";
+-import { ArrowDown, ArrowUp } from "lucide-react";
+-import Link from "next/link";
+-import { useEffect, useMemo, useState } from "react";
++import {
++  ArrowDown,
++  ArrowUp,
++  ChevronDown,
++  ChevronRight,
++  ChevronUp,
++  SlidersHorizontal,
++} from "lucide-react";
++import { useRouter } from "next/navigation";
++import { useEffect, useMemo, useState, type ReactNode } from "react";
+ 
+ // A project with no weekly update for this long is flagged as stale
+ const STALE_DAYS = 14;
+@@ -34,7 +56,14 @@ type HealthFilter =
+   | "overdue"
+   | "pending-approval";
+ 
+-type SortKey = "name" | "progress" | "lastUpdate";
++type SortKey = "attention" | "name" | "progress" | "lastUpdate";
++
++const SORT_LABELS: Record<SortKey, string> = {
++  attention: "Needs attention first",
++  lastUpdate: "Last update",
++  progress: "Progress",
++  name: "Project name",
++};
+ 
+ const RELATION_LABELS: Record<ProjectOverviewRow["relation"], string> = {
+   ADMIN: "",
+@@ -46,6 +75,17 @@ const isStale = (row: ProjectOverviewRow) =>
+   !row.lastUpdateAt ||
+   differenceInDays(new Date(), new Date(row.lastUpdateAt)) >= STALE_DAYS;
+ 
++// Higher = needs the advisor's attention sooner
++const attentionScore = (row: ProjectOverviewRow) =>
++  row.overdueCount * 100 +
++  row.pendingApprovalCount * 10 +
++  (row.milestoneCount > 0 && isStale(row) ? 5 : 0) +
++  (row.milestoneCount === 0 ? 3 : 0);
++
++// "Prof. A" or "Prof. A +2" so a long advisor list doesn't stretch the row
++const shortNames = (names: Array<string>) =>
++  names.length <= 1 ? (names[0] ?? "") : `${names[0]} +${names.length - 1}`;
++
+ const matchesHealth = (row: ProjectOverviewRow, filter: HealthFilter) => {
+   switch (filter) {
+     case "no-milestones":
+@@ -78,11 +118,50 @@ function SortIcon({ active, asc }: { active: boolean; asc: boolean }) {
+   );
+ }
+ 
++/** Collapsible filter section, styled like the admin Reports & Analytics filters */
++function FilterSection({
++  title,
++  open,
++  onOpenChange,
++  children,
++}: {
++  title: string;
++  open: boolean;
++  onOpenChange: (open: boolean) => void;
++  children: ReactNode;
++}) {
++  return (
++    <Collapsible open={open} onOpenChange={onOpenChange}>
++      <CollapsibleTrigger asChild>
++        <Button variant="ghost" className="w-full justify-between">
++          <span className="text-sm font-medium">{title}</span>
++          {open ? (
++            <ChevronUp className="h-4 w-4" />
++          ) : (
++            <ChevronDown className="h-4 w-4" />
++          )}
++        </Button>
++      </CollapsibleTrigger>
++      <CollapsibleContent className="mt-2 space-y-2">
++        {children}
++      </CollapsibleContent>
++    </Collapsible>
++  );
++}
++
+ /**
+  * Table of every project the viewer owns / advises (admins: all projects)
+  * with a year filter and health filters, so stale projects are easy to find.
++ *
++ * filterLayout:
++ * - "inline" (default): filters in a row above the table
++ * - "sidebar": filters in a left panel, same look as admin Reports & Analytics
+  */
+-export function ProjectOverviewTable() {
++export function ProjectOverviewTable({
++  filterLayout = "inline",
++}: {
++  filterLayout?: "inline" | "sidebar";
++} = {}) {
+   const { data, isLoading, isError } = useQuery(
+     getProjectsOverviewQueryOptions(),
+   );
+@@ -90,10 +169,17 @@ export function ProjectOverviewTable() {
+   const projects = useMemo(() => data?.data?.projects ?? [], [data]);
+ 
+   const [year, setYear] = useState<string>("");
+-  const [health, setHealth] = useState<HealthFilter>("all");
++  // Empty = all projects; several = match any of them
++  const [healths, setHealths] = useState<Array<HealthFilter>>([]);
++  const [openSections, setOpenSections] = useState({
++    search: true,
++    version: true,
++    status: true,
++  });
+   const [search, setSearch] = useState("");
+-  const [sortKey, setSortKey] = useState<SortKey>("lastUpdate");
+-  const [sortAsc, setSortAsc] = useState(true);
++  const router = useRouter();
++  const [sortKey, setSortKey] = useState<SortKey>("attention");
++  const [sortAsc, setSortAsc] = useState(false);
+ 
+   // Default to the latest year once the data arrives
+   useEffect(() => {
+@@ -122,14 +208,19 @@ export function ProjectOverviewTable() {
+     const term = search.trim().toLowerCase();
+     const filtered = inYear.filter(
+       (p) =>
+-        matchesHealth(p, health) &&
++        (healths.length === 0 || healths.some((h) => matchesHealth(p, h))) &&
+         (!term ||
+           [p.name, p.studentTeamName, p.ownerTeamName, ...p.advisorNames].some(
+             (v) => v?.toLowerCase().includes(term),
+           )),
+     );
+     const direction = sortAsc ? 1 : -1;
++    const byOldestUpdate = (a: ProjectOverviewRow, b: ProjectOverviewRow) =>
++      (a.lastUpdateAt ? Date.parse(a.lastUpdateAt) : 0) -
++      (b.lastUpdateAt ? Date.parse(b.lastUpdateAt) : 0);
+     return filtered.sort((a, b) => {
++      if (sortKey === "attention")
++        return attentionScore(b) - attentionScore(a) || byOldestUpdate(a, b);
+       if (sortKey === "name") return direction * a.name.localeCompare(b.name);
+       if (sortKey === "progress") return direction * (a.progress - b.progress);
+       // Never-updated projects sort as the oldest
+@@ -137,17 +228,41 @@ export function ProjectOverviewTable() {
+       const bt = b.lastUpdateAt ? Date.parse(b.lastUpdateAt) : 0;
+       return direction * (at - bt);
+     });
+-  }, [inYear, health, search, sortKey, sortAsc]);
++  }, [inYear, healths, search, sortKey, sortAsc]);
+ 
+   const toggleSort = (key: SortKey) => {
+     if (sortKey === key) {
+       setSortAsc(!sortAsc);
+     } else {
+       setSortKey(key);
+-      setSortAsc(key !== "progress");
++      setSortAsc(key === "name");
+     }
+   };
+ 
++  const sortSelect = (
++    <div className="flex items-center gap-2 text-sm">
++      <span className="text-muted-foreground">Sorted by:</span>
++      <Select
++        value={sortKey}
++        onValueChange={(v) => {
++          setSortKey(v as SortKey);
++          setSortAsc(v === "name");
++        }}
++      >
++        <SelectTrigger className="h-8 w-52">
++          <SelectValue />
++        </SelectTrigger>
++        <SelectContent>
++          {(Object.keys(SORT_LABELS) as Array<SortKey>).map((key) => (
++            <SelectItem key={key} value={key}>
++              {SORT_LABELS[key]}
++            </SelectItem>
++          ))}
++        </SelectContent>
++      </Select>
++    </div>
++  );
++
+   if (isLoading) {
+     return (
+       <div className="text-muted-foreground py-12 text-center text-sm">
+@@ -166,100 +281,134 @@ export function ProjectOverviewTable() {
+     );
+   }
+ 
+-  return (
+-    <div className="space-y-4">
+-      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+-        <Select value={year} onValueChange={setYear}>
+-          <SelectTrigger className="sm:w-40">
+-            <SelectValue placeholder="Year" />
+-          </SelectTrigger>
+-          <SelectContent>
+-            {years.map((y) => (
+-              <SelectItem key={y} value={String(y)}>
+-                Year {y}
+-              </SelectItem>
+-            ))}
+-            <SelectItem value="all">All years</SelectItem>
+-          </SelectContent>
+-        </Select>
+-        <Select
+-          value={health}
+-          onValueChange={(v) => setHealth(v as HealthFilter)}
+-        >
+-          <SelectTrigger className="sm:w-64">
+-            <SelectValue />
+-          </SelectTrigger>
+-          <SelectContent>
+-            {HEALTH_OPTIONS.map((o) => (
+-              <SelectItem key={o.value} value={o.value}>
+-                {o.label} ({counts[o.value]})
+-              </SelectItem>
+-            ))}
+-          </SelectContent>
+-        </Select>
+-        <Input
+-          placeholder="Search project, team or advisor"
+-          value={search}
+-          onChange={(e) => setSearch(e.target.value)}
+-          className="sm:w-72"
+-        />
+-        <span className="text-muted-foreground text-sm sm:ml-auto">
+-          {rows.length} of {inYear.length} projects
+-        </span>
+-      </div>
++  const toggleHealth = (value: HealthFilter, checked: boolean) => {
++    setHealths((prev) =>
++      checked ? [...prev, value] : prev.filter((h) => h !== value),
++    );
++  };
++
++  const activeFilterCount =
++    (search.trim() ? 1 : 0) + (healths.length > 0 ? 1 : 0);
++
++  const clearFilters = () => {
++    setSearch("");
++    setHealths([]);
++    setYear(years.length > 0 ? String(years[0]) : "all");
++  };
++
++  const inlineFilters = (
++    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
++      <Select value={year} onValueChange={setYear}>
++        <SelectTrigger className="sm:w-40">
++          <SelectValue placeholder="Year" />
++        </SelectTrigger>
++        <SelectContent>
++          {years.map((y) => (
++            <SelectItem key={y} value={String(y)}>
++              Year {y}
++            </SelectItem>
++          ))}
++          <SelectItem value="all">All years</SelectItem>
++        </SelectContent>
++      </Select>
++      <Select
++        value={healths[0] ?? "all"}
++        onValueChange={(v) =>
++          setHealths(v === "all" ? [] : [v as HealthFilter])
++        }
++      >
++        <SelectTrigger className="sm:w-64">
++          <SelectValue />
++        </SelectTrigger>
++        <SelectContent>
++          {HEALTH_OPTIONS.map((o) => (
++            <SelectItem key={o.value} value={o.value}>
++              {o.label} ({counts[o.value]})
++            </SelectItem>
++          ))}
++        </SelectContent>
++      </Select>
++      <Input
++        placeholder="Search project, team or advisor"
++        value={search}
++        onChange={(e) => setSearch(e.target.value)}
++        className="sm:w-72"
++      />
++      <div className="sm:ml-auto">{sortSelect}</div>
++      <span className="text-muted-foreground text-sm">
++        {rows.length} of {inYear.length} projects
++      </span>
++    </div>
++  );
++
++  const openProject = (id: string) => router.push(`/projects/${id}`);
+ 
+-      <div className="overflow-x-auto rounded-md border">
+-        <Table>
+-          <TableHeader>
++  const table = (
++    <div className="overflow-x-auto rounded-md border">
++      <Table>
++        <TableHeader>
++          <TableRow>
++            <TableHead
++              className="cursor-pointer select-none"
++              onClick={() => toggleSort("name")}
++            >
++              Project
++              <SortIcon active={sortKey === "name"} asc={sortAsc} />
++            </TableHead>
++            <TableHead>Advisor</TableHead>
++            <TableHead
++              className="min-w-32 cursor-pointer select-none"
++              onClick={() => toggleSort("progress")}
++            >
++              Progress
++              <SortIcon active={sortKey === "progress"} asc={sortAsc} />
++            </TableHead>
++            <TableHead
++              className="min-w-32 cursor-pointer select-none"
++              onClick={() => toggleSort("lastUpdate")}
++            >
++              Last update
++              <SortIcon active={sortKey === "lastUpdate"} asc={sortAsc} />
++            </TableHead>
++            <TableHead>Needs attention</TableHead>
++            <TableHead className="w-8" />
++          </TableRow>
++        </TableHeader>
++        <TableBody>
++          {rows.length === 0 ? (
+             <TableRow>
+-              <TableHead
+-                className="cursor-pointer select-none"
+-                onClick={() => toggleSort("name")}
+-              >
+-                Project
+-                <SortIcon active={sortKey === "name"} asc={sortAsc} />
+-              </TableHead>
+-              <TableHead>Advisor</TableHead>
+-              <TableHead>Milestones</TableHead>
+-              <TableHead
+-                className="min-w-32 cursor-pointer select-none"
+-                onClick={() => toggleSort("progress")}
+-              >
+-                Progress
+-                <SortIcon active={sortKey === "progress"} asc={sortAsc} />
+-              </TableHead>
+-              <TableHead
+-                className="min-w-32 cursor-pointer select-none"
+-                onClick={() => toggleSort("lastUpdate")}
++              <TableCell
++                colSpan={6}
++                className="text-muted-foreground py-8 text-center"
+               >
+-                Last update
+-                <SortIcon active={sortKey === "lastUpdate"} asc={sortAsc} />
+-              </TableHead>
+-              <TableHead>Attention</TableHead>
++                No projects match these filters.
++              </TableCell>
+             </TableRow>
+-          </TableHeader>
+-          <TableBody>
+-            {rows.length === 0 ? (
+-              <TableRow>
+-                <TableCell
+-                  colSpan={6}
+-                  className="text-muted-foreground py-8 text-center"
++          ) : (
++            rows.map((p) => {
++              const onTrack =
++                p.milestoneCount > 0 &&
++                p.overdueCount === 0 &&
++                p.pendingApprovalCount === 0 &&
++                !isStale(p);
++              return (
++                <TableRow
++                  key={p.id}
++                  role="link"
++                  tabIndex={0}
++                  onClick={() => openProject(p.id)}
++                  onKeyDown={(e) => {
++                    if (e.key === "Enter") openProject(p.id);
++                  }}
++                  className="group hover:bg-muted/50 focus-visible:bg-muted/50 cursor-pointer outline-none"
+                 >
+-                  No projects match these filters.
+-                </TableCell>
+-              </TableRow>
+-            ) : (
+-              rows.map((p) => (
+-                <TableRow key={p.id}>
+                   <TableCell className="max-w-md min-w-56 whitespace-normal">
+-                    <Link
+-                      href={`/projects/${p.id}`}
+-                      className="font-medium hover:underline"
+-                    >
++                    <span className="group-hover:text-primary font-medium">
+                       {p.name}
+-                    </Link>
++                    </span>
+                     <div className="text-muted-foreground text-xs">
+                       {p.studentTeamName ?? "No student team"}
++                      {p.ownerTeamName && ` · PO: ${p.ownerTeamName}`}
+                       {RELATION_LABELS[p.relation] &&
+                         ` · ${RELATION_LABELS[p.relation]}`}
+                       {year === "all" && ` · ${p.versionYear}`}
+@@ -267,19 +416,13 @@ export function ProjectOverviewTable() {
+                   </TableCell>
+                   <TableCell className="max-w-48 text-sm whitespace-normal">
+                     {p.advisorNames.length > 0 ? (
+-                      p.advisorNames.join(", ")
++                      <span title={p.advisorNames.join(", ")}>
++                        {shortNames(p.advisorNames)}
++                      </span>
+                     ) : (
+                       <span className="text-muted-foreground">—</span>
+                     )}
+                   </TableCell>
+-                  <TableCell>
+-                    <Link
+-                      href={`/projects/${p.id}/milestones`}
+-                      className="text-sm hover:underline"
+-                    >
+-                      {p.completedCount}/{p.milestoneCount}
+-                    </Link>
+-                  </TableCell>
+                   <TableCell>
+                     <div className="flex items-center gap-2">
+                       <div className="bg-muted h-2 w-16 overflow-hidden rounded-full">
+@@ -290,6 +433,9 @@ export function ProjectOverviewTable() {
+                       </div>
+                       <span className="text-xs">{p.progress}%</span>
+                     </div>
++                    <div className="text-muted-foreground mt-1 text-xs">
++                      {p.completedCount}/{p.milestoneCount} milestones
++                    </div>
+                   </TableCell>
+                   <TableCell
+                     className={`text-sm ${isStale(p) ? "text-red-600" : ""}`}
+@@ -302,29 +448,172 @@ export function ProjectOverviewTable() {
+                   </TableCell>
+                   <TableCell>
+                     <div className="flex flex-wrap gap-1">
+-                      {p.milestoneCount === 0 && (
+-                        <Badge variant="outline" className="text-xs">
+-                          No milestones
+-                        </Badge>
+-                      )}
+                       {p.overdueCount > 0 && (
+                         <Badge variant="destructive" className="text-xs">
+                           {p.overdueCount} overdue
+                         </Badge>
+                       )}
+                       {p.pendingApprovalCount > 0 && (
+-                        <Badge variant="secondary" className="text-xs">
+-                          {p.pendingApprovalCount} pending
++                        <Badge
++                          variant="outline"
++                          className="border-amber-200 bg-amber-50 text-xs text-amber-800"
++                        >
++                          {p.pendingApprovalCount} to approve
++                        </Badge>
++                      )}
++                      {p.milestoneCount > 0 && isStale(p) && (
++                        <Badge variant="outline" className="text-xs">
++                          No update {STALE_DAYS}+ days
++                        </Badge>
++                      )}
++                      {p.milestoneCount === 0 && (
++                        <Badge variant="outline" className="text-xs">
++                          No milestones yet
++                        </Badge>
++                      )}
++                      {onTrack && (
++                        <Badge
++                          variant="outline"
++                          className="border-green-200 bg-green-50 text-xs text-green-700"
++                        >
++                          On track
+                         </Badge>
+                       )}
+                     </div>
+                   </TableCell>
++                  <TableCell className="text-muted-foreground group-hover:text-primary w-8">
++                    <ChevronRight className="size-4" />
++                  </TableCell>
+                 </TableRow>
+-              ))
+-            )}
+-          </TableBody>
+-        </Table>
++              );
++            })
++          )}
++        </TableBody>
++      </Table>
++    </div>
++  );
++
++  if (filterLayout === "sidebar") {
++    return (
++      <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
++        <div className="lg:col-span-1">
++          <Card className="lg:sticky lg:top-8">
++            <CardHeader className="pb-4">
++              <div className="flex items-center justify-between">
++                <CardTitle className="flex items-center gap-2 text-base font-medium">
++                  <SlidersHorizontal className="h-4 w-4" />
++                  Filters
++                </CardTitle>
++                {activeFilterCount > 0 && (
++                  <Button
++                    variant="ghost"
++                    size="sm"
++                    className="h-7 text-xs"
++                    onClick={clearFilters}
++                  >
++                    Clear
++                  </Button>
++                )}
++              </div>
++            </CardHeader>
++            <CardContent className="space-y-4 pt-0">
++              <FilterSection
++                title="Search"
++                open={openSections.search}
++                onOpenChange={(open) =>
++                  setOpenSections((prev) => ({ ...prev, search: open }))
++                }
++              >
++                <Label htmlFor="project-search" className="text-xs">
++                  Search by project, team or advisor
++                </Label>
++                <Input
++                  id="project-search"
++                  placeholder="Type to search..."
++                  value={search}
++                  onChange={(e) => setSearch(e.target.value)}
++                />
++              </FilterSection>
++
++              <Separator />
++
++              <FilterSection
++                title="Version"
++                open={openSections.version}
++                onOpenChange={(open) =>
++                  setOpenSections((prev) => ({ ...prev, version: open }))
++                }
++              >
++                <Label className="text-xs">Filter by Version</Label>
++                <Select value={year} onValueChange={setYear}>
++                  <SelectTrigger className="w-full">
++                    <SelectValue placeholder="Select version" />
++                  </SelectTrigger>
++                  <SelectContent>
++                    <SelectItem value="all">All Versions</SelectItem>
++                    {years.map((y) => (
++                      <SelectItem key={y} value={String(y)}>
++                        {y}
++                      </SelectItem>
++                    ))}
++                  </SelectContent>
++                </Select>
++              </FilterSection>
++
++              <Separator />
++
++              <FilterSection
++                title="Status"
++                open={openSections.status}
++                onOpenChange={(open) =>
++                  setOpenSections((prev) => ({ ...prev, status: open }))
++                }
++              >
++                <Label className="text-xs">Project Status</Label>
++                <div className="mt-2 space-y-2">
++                  {HEALTH_OPTIONS.filter((o) => o.value !== "all").map((o) => (
++                    <div key={o.value} className="flex items-center space-x-2">
++                      <Checkbox
++                        id={`health-${o.value}`}
++                        checked={healths.includes(o.value)}
++                        onCheckedChange={(checked) =>
++                          toggleHealth(o.value, checked === true)
++                        }
++                      />
++                      <Label
++                        htmlFor={`health-${o.value}`}
++                        className="text-sm font-normal"
++                      >
++                        {o.label} ({counts[o.value]})
++                      </Label>
++                    </div>
++                  ))}
++                </div>
++              </FilterSection>
++            </CardContent>
++          </Card>
++        </div>
++
++        <div className="space-y-4 lg:col-span-3">
++          <div className="flex flex-wrap items-center justify-between gap-2">
++            {sortSelect}
++            <span className="text-muted-foreground text-sm">
++              {rows.length} of {inYear.length} projects
++            </span>
++          </div>
++          {table}
++          <p className="text-muted-foreground text-xs">
++            Click a row to open the project
++          </p>
++        </div>
+       </div>
++    );
++  }
++
++  return (
++    <div className="space-y-4">
++      {inlineFilters}
++      {table}
+     </div>
+   );
+ }
+diff --git a/src/components/projects/ProjectWaitingForYou.tsx b/src/components/projects/ProjectWaitingForYou.tsx
+new file mode 100644
+index 0000000..91bdc84
+--- /dev/null
++++ b/src/components/projects/ProjectWaitingForYou.tsx
+@@ -0,0 +1,620 @@
++"use client";
++
++import { MilestoneProgressCards } from "@/components/projects/MilestoneProgressCards";
++import { Badge } from "@/components/ui/shadcn/badge";
++import { Button } from "@/components/ui/shadcn/button";
++import {
++  Card,
++  CardContent,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/shadcn/card";
++import { Textarea } from "@/components/ui/shadcn/textarea";
++import { BackendRouteTargets } from "@/constants/routes/Backend";
++import type { Semester } from "@/types/api/v1/biweekly-grading";
++import { createMilestoneFeedback } from "@/utils/api/functions/mutate/milestones/createMilestoneFeedback";
++import { createMilestoneUpdateComment } from "@/utils/api/functions/mutate/milestones/createMilestoneUpdateComment";
++import { deleteMilestoneFeedback } from "@/utils/api/functions/mutate/milestones/deleteMilestoneFeedback";
++import { getProjectBiWeeklyGradingQueryOptions } from "@/utils/api/functions/query/biweekly-grading";
++import { getMilestoneFeedbackQueryOptions } from "@/utils/api/functions/query/milestones/getMilestoneFeedback";
++import { getProjectReviewersQueryOptions } from "@/utils/api/functions/query/projects/getProjectReviewers";
++import { getVersionsQueryOptions } from "@/utils/api/functions/query/versions/getVersions";
++import { getDefaultSemester } from "@/utils/semester";
++import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
++import { differenceInDays, format, formatDistanceToNow } from "date-fns";
++import {
++  ArrowRightIcon,
++  CheckCircle2Icon,
++  CheckIcon,
++  FileTextIcon,
++  MessageSquareIcon,
++  StarIcon,
++} from "lucide-react";
++import { useSession } from "next-auth/react";
++import Link from "next/link";
++import { useState } from "react";
++import { toast } from "sonner";
++
++interface UpdateComment {
++  id: string;
++  userId: string;
++  title: string;
++  content: string;
++  createdAt: string;
++}
++
++interface UpdateWithComments extends MilestoneUpdate {
++  comments?: Array<UpdateComment>;
++}
++
++interface ProjectWaitingForYouProps {
++  projectId: string;
++  project: {
++    description: string;
++    weightedCompletion?: number;
++    lastMilestoneUpdate?: string;
++    ownByTeam?: { name: string } | null;
++    team?: { name: string } | null;
++    tags?: Array<{ id: string; name: string }>;
++  };
++  milestones: Array<Milestone>;
++  isReviewer: boolean;
++  isProjectOwner: boolean;
++  isArchived: boolean;
++  /** Switch to the Bi-Weekly Grading tab with this period's form open */
++  onGradePeriod: (periodNumber: number, semester: Semester) => void;
++}
++
++function StatBox({
++  value,
++  label,
++  tone = "default",
++}: {
++  value: string | number;
++  label: string;
++  tone?: "default" | "red" | "amber";
++}) {
++  const toneClass =
++    tone === "red"
++      ? "border-red-200 bg-red-50 text-red-700"
++      : tone === "amber"
++        ? "border-amber-200 bg-amber-50 text-amber-800"
++        : "bg-card";
++  return (
++    <div className={`rounded-lg border p-4 ${toneClass}`}>
++      <div className="text-2xl font-bold">{value}</div>
++      <div className="text-sm opacity-80">{label}</div>
++    </div>
++  );
++}
++
++/** One weekly update the user hasn't commented on, with an inline comment box */
++function UpdateToComment({
++  projectId,
++  milestone,
++  update,
++  disabled,
++}: {
++  projectId: string;
++  milestone: Milestone;
++  update: UpdateWithComments;
++  disabled: boolean;
++}) {
++  const queryClient = useQueryClient();
++  const [text, setText] = useState("");
++  const [sending, setSending] = useState(false);
++  const [sent, setSent] = useState<string | null>(null);
++
++  const send = async () => {
++    if (!text.trim()) return;
++    setSending(true);
++    try {
++      await createMilestoneUpdateComment({
++        projectId,
++        milestoneId: milestone.id,
++        updateId: update.id,
++        title: `Week ${update.week} comment`,
++        content: text.trim(),
++      });
++      setSent(text.trim());
++      setText("");
++      toast.success("Comment sent to the team");
++      queryClient.invalidateQueries({
++        queryKey: ["milestone-update-comments", projectId, milestone.id],
++      });
++    } catch (error) {
++      console.error("Failed to send comment:", error);
++      toast.error("Failed to send comment. Please try again.");
++    } finally {
++      setSending(false);
++    }
++  };
++
++  return (
++    <div className="space-y-3 rounded-lg border p-4">
++      <div className="flex flex-wrap items-start justify-between gap-2">
++        <div className="min-w-0">
++          <div className="flex flex-wrap items-center gap-2">
++            <Badge variant="outline">Week {update.week}</Badge>
++            {sent && (
++              <Badge className="border-green-200 bg-green-50 text-green-700">
++                <CheckIcon className="size-3" /> Commented
++              </Badge>
++            )}
++          </div>
++          <p className="text-muted-foreground mt-1 text-xs">
++            {format(new Date(update.createdAt), "MMM d")} · {milestone.name}
++          </p>
++        </div>
++        <Button variant="ghost" size="sm" asChild>
++          <Link href={`/projects/${projectId}/milestones/${milestone.id}`}>
++            Open milestone
++            <ArrowRightIcon className="size-4" />
++          </Link>
++        </Button>
++      </div>
++      <div>
++        <p className="font-medium break-words">{update.title}</p>
++        <p className="text-muted-foreground text-sm break-words whitespace-pre-line">
++          {update.content}
++        </p>
++      </div>
++      {sent ? (
++        <div className="bg-muted rounded-md p-3 text-sm">
++          <p className="text-muted-foreground mb-1 text-xs">You · just now</p>
++          <p className="break-words whitespace-pre-line">{sent}</p>
++        </div>
++      ) : (
++        !disabled && (
++          <div className="space-y-2">
++            <Textarea
++              value={text}
++              onChange={(e) => setText(e.target.value)}
++              placeholder="Write a comment to the team…"
++              className="min-h-20"
++            />
++            <div className="flex justify-end">
++              <Button
++                size="sm"
++                onClick={send}
++                disabled={sending || !text.trim()}
++              >
++                {sending ? "Sending..." : "Send comment"}
++              </Button>
++            </div>
++          </div>
++        )
++      )}
++    </div>
++  );
++}
++
++/** A milestone waiting for this advisor's decision */
++function MilestoneToApprove({
++  projectId,
++  milestone,
++  disabled,
++  onDone,
++}: {
++  projectId: string;
++  milestone: Milestone;
++  disabled: boolean;
++  onDone: () => void;
++}) {
++  const [note, setNote] = useState("");
++  const [askingChanges, setAskingChanges] = useState(false);
++  const [busy, setBusy] = useState(false);
++  const daysOverdue = differenceInDays(new Date(), new Date(milestone.dueDate));
++
++  const decide = async (decision: "APPROVE" | "REQUEST_CHANGES") => {
++    // Same rule as the milestone page: say what to change (10+ characters)
++    if (decision === "REQUEST_CHANGES" && note.trim().length < 10) {
++      if (askingChanges && note.trim()) {
++        toast.error(
++          "Please write what the team should change (at least 10 characters).",
++        );
++      }
++      setAskingChanges(true);
++      return;
++    }
++    setBusy(true);
++    try {
++      const res = await createMilestoneFeedback({
++        projectId,
++        milestoneId: milestone.id,
++        approvalDecision: decision,
++        comment: note.trim() || "Approved",
++      });
++      const feedbackId = res.data?.id;
++      toast.success(
++        decision === "APPROVE"
++          ? `${milestone.name} approved`
++          : `Changes requested for ${milestone.name}`,
++        feedbackId
++          ? {
++              // Undo in case of a mis-click: removes the decision again
++              action: {
++                label: "Undo",
++                onClick: async () => {
++                  try {
++                    await deleteMilestoneFeedback({
++                      projectId,
++                      milestoneId: milestone.id,
++                      feedbackId,
++                    });
++                    toast.success("Decision undone");
++                    onDone();
++                  } catch {
++                    toast.error(
++                      "Couldn't undo. Please change it on the milestone page.",
++                    );
++                  }
++                },
++              },
++            }
++          : undefined,
++      );
++      onDone();
++    } catch (error) {
++      console.error("Failed to submit decision:", error);
++      toast.error("Failed to submit your decision. Please try again.");
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  return (
++    <div className="space-y-3 rounded-lg border p-4">
++      <div className="flex flex-wrap items-start justify-between gap-2">
++        <div className="min-w-0">
++          <Link
++            href={`/projects/${projectId}/milestones/${milestone.id}`}
++            className="font-medium break-words hover:underline"
++          >
++            {milestone.name}
++          </Link>
++          <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
++            <span>Due {format(new Date(milestone.dueDate), "MMM d")}</span>
++            {milestone.status !== "COMPLETED" && daysOverdue > 0 && (
++              <Badge variant="destructive" className="text-xs">
++                {daysOverdue}d overdue
++              </Badge>
++            )}
++            <Badge
++              variant="outline"
++              className="border-amber-200 bg-amber-50 text-xs text-amber-800"
++            >
++              Waiting for your approval
++            </Badge>
++          </div>
++        </div>
++        {!disabled && (
++          <div className="flex gap-2">
++            <Button
++              variant="outline"
++              size="sm"
++              disabled={busy}
++              onClick={() => decide("REQUEST_CHANGES")}
++            >
++              Request changes
++            </Button>
++            <Button size="sm" disabled={busy} onClick={() => decide("APPROVE")}>
++              Approve
++            </Button>
++          </div>
++        )}
++      </div>
++      {askingChanges && !disabled && (
++        <div className="space-y-2">
++          <Textarea
++            value={note}
++            onChange={(e) => setNote(e.target.value)}
++            placeholder="What should the team change? (at least 10 characters)"
++            className="min-h-20"
++            autoFocus
++          />
++          <p className="text-muted-foreground text-xs">
++            Add your note, then press Request changes again.
++          </p>
++        </div>
++      )}
++    </div>
++  );
++}
++
++/**
++ * Overview tab for advisors and project owners: what is waiting for *you* on
++ * this project (weekly updates to comment on, milestones to approve, the next
++ * bi-weekly grade). Doesn't repeat the milestone list from the Milestones tab.
++ */
++export function ProjectWaitingForYou({
++  projectId,
++  project,
++  milestones,
++  isReviewer,
++  isProjectOwner,
++  isArchived,
++  onGradePeriod,
++}: ProjectWaitingForYouProps) {
++  const { data: session } = useSession();
++  const queryClient = useQueryClient();
++  const userId = session?.user?.id;
++
++  const { data: reviewersData } = useQuery(
++    getProjectReviewersQueryOptions({ projectId }),
++  );
++  const advisorNames = (reviewersData?.data ?? []).map(
++    (r) => r.reviewerTeam?.name,
++  );
++
++  // Next grade the user still has to give
++  const { data: versionsData } = useQuery(getVersionsQueryOptions());
++  const semester = versionsData?.data
++    ? getDefaultSemester(versionsData.data)
++    : undefined;
++  const { data: gradingData } = useQuery({
++    ...getProjectBiWeeklyGradingQueryOptions({ projectId, semester }),
++    enabled: !!semester,
++  });
++  const nextGrade = (gradingData?.data?.gradingPeriods ?? []).find(
++    (p) =>
++      p.isEnabled &&
++      (isReviewer ? !p.reviewerGrade : isProjectOwner && !p.projectOwnerGrade),
++  );
++  const otherSideGraded = nextGrade
++    ? isReviewer
++      ? !!nextGrade.projectOwnerGrade
++      : !!nextGrade.reviewerGrade
++    : false;
++
++  // Weekly updates without a comment from me (newest first)
++  const updatesToComment = milestones
++    .flatMap((milestone) =>
++      ((milestone.updates ?? []) as Array<UpdateWithComments>).map(
++        (update) => ({ milestone, update }),
++      ),
++    )
++    .filter(
++      ({ update }) =>
++        !!userId && !(update.comments ?? []).some((c) => c.userId === userId),
++    )
++    .sort(
++      (a, b) => Date.parse(b.update.createdAt) - Date.parse(a.update.createdAt),
++    );
++
++  // Pending milestones this advisor hasn't decided on yet
++  const pendingMilestones = isReviewer
++    ? milestones.filter((m) => m.approvalStatus === "PENDING")
++    : [];
++  const myFeedbackQueries = useQueries({
++    queries: pendingMilestones.map((m) => ({
++      ...getMilestoneFeedbackQueryOptions({
++        projectId,
++        milestoneId: m.id,
++        userId,
++      }),
++      enabled: !!userId,
++    })),
++  });
++  const milestonesToApprove = pendingMilestones.filter((_, index) => {
++    const query = myFeedbackQueries[index];
++    return query?.isSuccess && (query.data?.data?.feedbacks ?? []).length === 0;
++  });
++
++  const now = new Date();
++  const overdueCount = milestones.filter(
++    (m) => m.status !== "COMPLETED" && new Date(m.dueDate) < now,
++  ).length;
++
++  const refreshAfterDecision = () => {
++    queryClient.invalidateQueries({
++      queryKey: [BackendRouteTargets.PROJECT_MILESTONE_FEEDBACK, projectId],
++    });
++    queryClient.invalidateQueries({
++      queryKey: [BackendRouteTargets.PROJECT_MILESTONES, projectId],
++    });
++  };
++
++  const nothingOnTheLeft =
++    updatesToComment.length === 0 && milestonesToApprove.length === 0;
++
++  return (
++    <div className="space-y-4">
++      {/* Summary */}
++      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
++        <StatBox
++          value={`${Math.round(project.weightedCompletion ?? 0)}%`}
++          label="Overall progress"
++        />
++        <StatBox
++          value={overdueCount}
++          label="Overdue milestones"
++          tone={overdueCount > 0 ? "red" : "default"}
++        />
++        {isReviewer ? (
++          <StatBox
++            value={milestonesToApprove.length}
++            label="Waiting your approval"
++            tone={milestonesToApprove.length > 0 ? "amber" : "default"}
++          />
++        ) : (
++          <StatBox
++            value={nextGrade ? `Period ${nextGrade.periodNumber}` : "—"}
++            label="Bi-weekly grading due"
++            tone={nextGrade ? "amber" : "default"}
++          />
++        )}
++        <StatBox
++          value={updatesToComment.length}
++          label="Updates without your comment"
++          tone={updatesToComment.length > 0 ? "amber" : "default"}
++        />
++      </div>
++
++      <MilestoneProgressCards projectId={projectId} milestones={milestones} />
++
++      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
++        <div className="space-y-4 lg:col-span-2">
++          {nothingOnTheLeft && (
++            <Card>
++              <CardContent className="py-10 text-center">
++                <CheckCircle2Icon className="mx-auto mb-3 size-8 text-green-600" />
++                <p className="font-semibold">
++                  {milestones.length === 0
++                    ? "No milestones yet"
++                    : "You're all caught up"}
++                </p>
++                <p className="text-muted-foreground mt-1 text-sm">
++                  {milestones.length === 0
++                    ? "The team hasn't created any milestones, so there are no weekly updates to comment on yet."
++                    : `You've commented on every weekly update${isReviewer ? " and decided on every milestone" : ""}.`}
++                  {nextGrade && " The next bi-weekly grade is on the right."}
++                </p>
++              </CardContent>
++            </Card>
++          )}
++
++          {updatesToComment.length > 0 && (
++            <Card>
++              <CardHeader>
++                <CardTitle className="flex items-center gap-2 text-base">
++                  <MessageSquareIcon className="size-4" />
++                  Weekly updates without your comment
++                  <Badge variant="secondary">{updatesToComment.length}</Badge>
++                </CardTitle>
++              </CardHeader>
++              <CardContent className="space-y-3">
++                {updatesToComment.map(({ milestone, update }) => (
++                  <UpdateToComment
++                    key={update.id}
++                    projectId={projectId}
++                    milestone={milestone}
++                    update={update}
++                    disabled={isArchived}
++                  />
++                ))}
++              </CardContent>
++            </Card>
++          )}
++
++          {milestonesToApprove.length > 0 && (
++            <Card>
++              <CardHeader>
++                <CardTitle className="flex items-center gap-2 text-base">
++                  <CheckCircle2Icon className="size-4" />
++                  Milestones waiting for your approval
++                  <Badge variant="secondary">
++                    {milestonesToApprove.length}
++                  </Badge>
++                </CardTitle>
++              </CardHeader>
++              <CardContent className="space-y-3">
++                {milestonesToApprove.map((milestone) => (
++                  <MilestoneToApprove
++                    key={milestone.id}
++                    projectId={projectId}
++                    milestone={milestone}
++                    disabled={isArchived}
++                    onDone={refreshAfterDecision}
++                  />
++                ))}
++              </CardContent>
++            </Card>
++          )}
++        </div>
++
++        <div className="space-y-4">
++          {nextGrade && semester && (
++            <Card>
++              <CardHeader>
++                <CardTitle className="flex items-center gap-2 text-base">
++                  <StarIcon className="size-4" />
++                  Bi-weekly grading
++                </CardTitle>
++              </CardHeader>
++              <CardContent className="space-y-3">
++                <div>
++                  <p className="font-medium">
++                    Period {nextGrade.periodNumber} · {nextGrade.weekRange}
++                  </p>
++                  <p className="text-muted-foreground text-sm">
++                    {otherSideGraded
++                      ? `${isReviewer ? "Project owner" : "Advisor"} has graded · waiting for your score`
++                      : "Waiting for your score"}
++                  </p>
++                </div>
++                {!isArchived && (
++                  <Button
++                    size="sm"
++                    className="w-full"
++                    onClick={() =>
++                      onGradePeriod(nextGrade.periodNumber, semester)
++                    }
++                  >
++                    Grade period {nextGrade.periodNumber}
++                    <ArrowRightIcon className="size-4" />
++                  </Button>
++                )}
++              </CardContent>
++            </Card>
++          )}
++
++          <Card>
++            <CardHeader>
++              <CardTitle className="flex items-center gap-2 text-base">
++                <FileTextIcon className="size-4" />
++                Project info
++              </CardTitle>
++            </CardHeader>
++            <CardContent className="space-y-3 text-sm">
++              <div>
++                <p className="text-muted-foreground text-xs">Student team</p>
++                <p className="font-medium">
++                  {project.team?.name ?? "Not assigned yet"}
++                </p>
++              </div>
++              <div>
++                <p className="text-muted-foreground text-xs">Project owner</p>
++                <p className="font-medium">{project.ownByTeam?.name ?? "—"}</p>
++              </div>
++              {isProjectOwner && (
++                <div>
++                  <p className="text-muted-foreground text-xs">Advisor</p>
++                  <p className="font-medium">
++                    {advisorNames.length > 0 ? advisorNames.join(", ") : "—"}
++                  </p>
++                </div>
++              )}
++              <div>
++                <p className="text-muted-foreground text-xs">Last update</p>
++                <p className="font-medium">
++                  {project.lastMilestoneUpdate
++                    ? formatDistanceToNow(
++                        new Date(project.lastMilestoneUpdate),
++                        { addSuffix: true },
++                      )
++                    : "Never"}
++                </p>
++              </div>
++              <div>
++                <p className="text-muted-foreground text-xs">Description</p>
++                <p className="text-muted-foreground leading-relaxed break-words">
++                  {project.description}
++                </p>
++              </div>
++              {project.tags && project.tags.length > 0 && (
++                <div className="flex flex-wrap gap-1">
++                  {project.tags.map((tag) => (
++                    <Badge key={tag.id} variant="outline" className="text-xs">
++                      {tag.name}
++                    </Badge>
++                  ))}
++                </div>
++              )}
++            </CardContent>
++          </Card>
++        </div>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/utils/api/functions/mutate/milestones/deleteMilestoneFeedback.ts b/src/utils/api/functions/mutate/milestones/deleteMilestoneFeedback.ts
+new file mode 100644
+index 0000000..8ebdfae
+--- /dev/null
++++ b/src/utils/api/functions/mutate/milestones/deleteMilestoneFeedback.ts
+@@ -0,0 +1,25 @@
++import { BackendRoutes } from "@/constants/routes/Backend";
++import { axios } from "@/lib/axios";
++
++/**
++ * Remove an advisor's decision on a milestone (used by "Undo").
++ * The API recalculates the milestone's approval status afterwards.
++ */
++export const deleteMilestoneFeedback = async ({
++  projectId,
++  milestoneId,
++  feedbackId,
++}: {
++  projectId: string;
++  milestoneId: string;
++  feedbackId: string;
++}) => {
++  const res = await axios.delete(
++    BackendRoutes.PROJECT_MILESTONE_FEEDBACK_BY_ID({
++      projectId,
++      milestoneId,
++      feedbackId,
++    }),
++  );
++  return res.data;
++};
+diff --git a/src/utils/api/functions/query/milestones/getMilestoneUpdateComments.ts b/src/utils/api/functions/query/milestones/getMilestoneUpdateComments.ts
+index 0bcc147..2e137f2 100644
+--- a/src/utils/api/functions/query/milestones/getMilestoneUpdateComments.ts
++++ b/src/utils/api/functions/query/milestones/getMilestoneUpdateComments.ts
+@@ -15,6 +15,7 @@ export interface MilestoneUpdateComment {
+     id: string;
+     name: string | null;
+     email: string | null;
++    userType?: "STUDENT" | "PROFESSOR" | "EXTERNAL" | "ADMIN";
+   };
+ }
+ 
+-- 
+2.34.1
+

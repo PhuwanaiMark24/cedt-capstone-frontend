@@ -1,0 +1,1038 @@
+From f8843b37fbd7bba72a10f7844e457db461264eeb Mon Sep 17 00:00:00 2001
+From: Phuwanai_Aphichitpongchai
+Date: Sun, 29 Nov 2026 01:11:04 +0700
+Subject: [PATCH] =?UTF-8?q?fix(teams):=20redesign=20student=20team=20page;?=
+ =?UTF-8?q?=20Manage=20My=20Project=20opens=20the=20s=E2=80=A6=20(#33)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../_components/ManageProjectSection.tsx      | 214 ++++----
+ .../teams/_components/ProjectList.tsx         |  36 +-
+ .../(with-nav)/teams/_components/TeamView.tsx | 471 ++++++++++++------
+ src/app/(main)/(with-nav)/teams/page.tsx      |  78 +--
+ .../navigation/ManageMyProjectButton.tsx      |   5 +-
+ 5 files changed, 501 insertions(+), 303 deletions(-)
+
+diff --git a/src/app/(main)/(with-nav)/_components/ManageProjectSection.tsx b/src/app/(main)/(with-nav)/_components/ManageProjectSection.tsx
+index f5f39df..a1a5dae 100644
+--- a/src/app/(main)/(with-nav)/_components/ManageProjectSection.tsx
++++ b/src/app/(main)/(with-nav)/_components/ManageProjectSection.tsx
+@@ -1,121 +1,141 @@
+ "use client";
+ 
+ import { Button } from "@/components/ui/shadcn/button";
+-import { Card, CardContent } from "@/components/ui/shadcn/card";
++import {
++  Card,
++  CardContent,
++  CardHeader,
++  CardTitle,
++} from "@/components/ui/shadcn/card";
++import { FrontendRoutes } from "@/constants/routes/Frontend";
+ import type { UserTeamSummary } from "@/types/api/v1/teams/user/GET";
+-import { ArrowRightIcon } from "lucide-react";
+-import { useSession } from "next-auth/react";
++import { ArrowRightIcon, FolderOpenIcon } from "lucide-react";
+ import Link from "next/link";
+ 
+ interface ManageProjectSectionProps {
+   team?: UserTeamSummary;
+ }
+ 
+-export const ManageProjectSection = ({ team }: ManageProjectSectionProps) => {
+-  const { data: session, status: sessionStatus } = useSession();
+-
+-  // Handle different states
+-  if (sessionStatus === "loading") {
+-    return (
+-      <Card className="border-blue-200 bg-blue-50">
+-        <CardContent className="py-3">
+-          <p className="text-sm text-blue-800">Loading authentication...</p>
+-        </CardContent>
+-      </Card>
+-    );
+-  }
+-
+-  if (sessionStatus === "unauthenticated" || !session) {
+-    return (
+-      <Card className="border-red-200 bg-red-50">
+-        <CardContent className="py-3">
+-          <p className="text-sm text-red-800">
+-            Please sign in to view project management options.
+-          </p>
+-        </CardContent>
+-      </Card>
+-    );
+-  }
+-
+-  const proposals = team?.proposals ?? [];
+-  const assignedProjects = team?.assignedProjects ?? [];
++interface TeamProject {
++  id: string;
++  name: string;
++  label: "Your project" | "Accepted proposal";
++}
+ 
+-  // Only show this section for student teams
+-  if (!team || team.type !== "STUDENTS") {
+-    return null;
+-  }
++/**
++ * Projects the student team works on.
++ * The first one is the team's main project. It must match what the
++ * "Manage My Project" button opens (assignedProjects[0] ?? assignedProject).
++ */
++export const getTeamProjects = (team?: UserTeamSummary): Array<TeamProject> => {
++  if (!team || team.type !== "STUDENTS") return [];
+ 
++  const assignedProjects = team.assignedProjects ?? [];
+   if (assignedProjects.length) {
+-    // Team is directly assigned to work on these projects
+-
+-    return (
+-      <section className="py-6">
+-        <div className="container mx-auto space-y-4 px-4 sm:px-6 lg:px-8">
+-          {assignedProjects.map((assignedProject) => (
+-            <Card key={assignedProject.id}>
+-              <CardContent className="flex items-center justify-between gap-4 py-5">
+-                <div className="min-w-0">
+-                  <p className="text-muted-foreground text-sm font-medium">
+-                    Your project
+-                  </p>
+-                  <p className="truncate text-lg font-semibold">
+-                    {assignedProject.name}
+-                  </p>
+-                </div>
+-                <Button size="default" asChild>
+-                  <Link href={`/projects/${assignedProject.id}/milestones`}>
+-                    Manage
+-                    <ArrowRightIcon className="ml-2 h-4 w-4" />
+-                  </Link>
+-                </Button>
+-              </CardContent>
+-            </Card>
+-          ))}
+-        </div>
+-      </section>
+-    );
++    return assignedProjects.map((project) => ({
++      id: project.id,
++      name: project.name,
++      label: "Your project",
++    }));
+   }
+ 
+-  // Fallback: Check if the team is directly assigned to a project (via teamId in proposals)
+-  const directlyAssignedProject = proposals.find(
+-    (proposal) => proposal.project.teamId === team.id,
+-  );
++  if (team.assignedProject) {
++    return [
++      {
++        id: team.assignedProject.id,
++        name: team.assignedProject.name,
++        label: "Your project",
++      },
++    ];
++  }
+ 
+-  // If no directly assigned project, fall back to accepted proposal
+-  const acceptedProposal = proposals?.find(
+-    (proposal) => proposal.status === "ACCEPTED",
+-  );
++  return [];
++};
+ 
+-  // Determine which project to show
+-  const projectToShow = directlyAssignedProject || acceptedProposal;
++/**
++ * Project rows with a "Manage" button, shown inside the team header card.
++ * No extra container/padding, so it lines up with the other cards.
++ */
++export const ManageProjectSection = ({ team }: ManageProjectSectionProps) => {
++  if (!team || team.type !== "STUDENTS") return null;
+ 
+-  // If no project to show, don't show the section
+-  if (!projectToShow) {
+-    return null;
+-  }
++  const projects = getTeamProjects(team);
++  // Same project that "Manage My Project" opens (first assigned project)
++  const [mainProject, ...otherProjects] = projects;
+ 
+   return (
+-    <section className="py-6">
+-      <div className="container mx-auto px-4 sm:px-6 lg:px-8">
+-        <Card>
+-          <CardContent className="flex items-center justify-between gap-4 py-5">
+-            <div className="min-w-0">
+-              <p className="text-muted-foreground text-sm font-medium">
+-                {directlyAssignedProject ? "Your project" : "Accepted proposal"}
+-              </p>
+-              <p className="truncate text-lg font-semibold">
+-                {projectToShow.project.name}
+-              </p>
+-            </div>
+-            <Button size="default" asChild>
+-              <Link href={`/projects/${projectToShow.projectId}/milestones`}>
++    <Card>
++      <CardHeader>
++        <CardTitle>Your project</CardTitle>
++      </CardHeader>
++      <CardContent className="space-y-2">
++        {mainProject ? (
++          <>
++            {/* The whole card opens the project's milestones */}
++            <Link
++              href={`/projects/${mainProject.id}/milestones`}
++              className="group hover:border-primary/40 hover:bg-primary/5 flex flex-col gap-3 rounded-lg border p-4 transition-colors sm:flex-row sm:items-center sm:justify-between"
++            >
++              <div className="min-w-0">
++                <p className="group-hover:text-primary text-lg font-semibold break-words">
++                  {mainProject.name}
++                </p>
++                <p className="text-muted-foreground text-sm">
++                  {mainProject.label === "Accepted proposal"
++                    ? "Accepted proposal · open milestones and weekly updates"
++                    : "Open milestones and weekly updates"}
++                </p>
++              </div>
++              <span className="bg-primary text-primary-foreground inline-flex shrink-0 items-center self-start rounded-md px-3 py-1.5 text-sm font-medium sm:self-auto">
+                 Manage
+-                <ArrowRightIcon className="ml-2 h-4 w-4" />
+-              </Link>
++                <ArrowRightIcon className="ml-2 size-4" />
++              </span>
++            </Link>
++
++            {/* Rare: a team assigned to more than one project (Manage My Project sends them here to pick) */}
++            {otherProjects.length > 0 && (
++              <div className="space-y-1 pt-1">
++                <p className="text-muted-foreground text-xs">
++                  Also assigned to:
++                </p>
++                <ul className="space-y-1">
++                  {otherProjects.map((project) => (
++                    <li key={project.id}>
++                      <Link
++                        href={`/projects/${project.id}/milestones`}
++                        className="hover:text-primary inline-flex items-center gap-1 text-sm font-medium"
++                      >
++                        {project.name}
++                        <ArrowRightIcon className="size-3.5" />
++                      </Link>
++                    </li>
++                  ))}
++                </ul>
++              </div>
++            )}
++          </>
++        ) : (
++          <div className="flex flex-col gap-3 rounded-lg border border-dashed p-4 sm:flex-row sm:items-center sm:justify-between">
++            <div className="flex items-start gap-3">
++              <FolderOpenIcon className="text-muted-foreground mt-0.5 size-5 shrink-0" />
++              <div>
++                <p className="text-sm font-medium">No project yet</p>
++                <p className="text-muted-foreground text-sm">
++                  Your team gets a project once a proposal is accepted.
++                </p>
++              </div>
++            </div>
++            <Button
++              variant="outline"
++              size="sm"
++              className="self-start sm:self-auto"
++              asChild
++            >
++              <Link href={FrontendRoutes.PROJECTS}>Browse projects</Link>
+             </Button>
+-          </CardContent>
+-        </Card>
+-      </div>
+-    </section>
++          </div>
++        )}
++      </CardContent>
++    </Card>
+   );
+ };
+diff --git a/src/app/(main)/(with-nav)/teams/_components/ProjectList.tsx b/src/app/(main)/(with-nav)/teams/_components/ProjectList.tsx
+index abfd41f..9a64586 100644
+--- a/src/app/(main)/(with-nav)/teams/_components/ProjectList.tsx
++++ b/src/app/(main)/(with-nav)/teams/_components/ProjectList.tsx
+@@ -19,7 +19,7 @@ function mapStatusEnumToColor(status: string): string {
+   switch (status) {
+     case "PENDING":
+       return "text-amber-600 bg-amber-50 border-amber-200";
+-    case "APPROVED":
++    case "ACCEPTED":
+       return "text-emerald-600 bg-emerald-50 border-emerald-200";
+     case "REJECTED":
+       return "text-red-600 bg-red-50 border-red-200";
+@@ -32,7 +32,7 @@ function getStatusIcon(status: string) {
+   switch (status) {
+     case "PENDING":
+       return <ClockIcon className="size-3" />;
+-    case "APPROVED":
++    case "ACCEPTED":
+       return <CheckCircleIcon className="size-3" />;
+     case "REJECTED":
+       return <XCircleIcon className="size-3" />;
+@@ -41,16 +41,17 @@ function getStatusIcon(status: string) {
+   }
+ }
+ 
+-function getStatusLabel(status: string): string {
++/** Proposal status from the database (PENDING / ACCEPTED / REJECTED). Unknown -> null (badge hidden) */
++function getStatusLabel(status: string): string | null {
+   switch (status) {
+     case "PENDING":
+-      return "Awaiting Review";
+-    case "APPROVED":
+-      return "Approved";
++      return "Pending";
++    case "ACCEPTED":
++      return "Accepted";
+     case "REJECTED":
+       return "Rejected";
+     default:
+-      return "Unknown";
++      return null;
+   }
+ }
+ 
+@@ -99,13 +100,14 @@ export const ProjectList: React.FC<ProjectListProps> = ({ proposals }) => {
+   }
+ 
+   return (
+-    <div className="space-y-1.5">
++    <div className="space-y-2">
+       {uniqueProjects.map((project) => (
+         <Link
+           key={project.id}
++          className="block"
+           href={FrontendRoutes.PROJECT_PROJECT_ID({ projectId: project.id })}
+         >
+-          <Card className="group hover:border-primary/30 hover:border-l-primary mb-6 cursor-pointer border-l-2 border-l-transparent transition-all duration-200 hover:shadow-sm">
++          <Card className="group hover:border-primary/30 hover:border-l-primary cursor-pointer border-l-2 border-l-transparent transition-all duration-200 hover:shadow-sm">
+             <CardContent className="p-2.5 sm:p-3">
+               <div className="flex items-center justify-between gap-2">
+                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
+@@ -126,14 +128,14 @@ export const ProjectList: React.FC<ProjectListProps> = ({ proposals }) => {
+                     </div>
+ 
+                     <div className="flex items-center gap-2">
+-                      <div
+-                        className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs font-medium ${mapStatusEnumToColor(project.status)}`}
+-                      >
+-                        {getStatusIcon(project.status)}
+-                        <span className="hidden sm:inline">
+-                          {getStatusLabel(project.status)}
+-                        </span>
+-                      </div>
++                      {getStatusLabel(project.status) && (
++                        <div
++                          className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs font-medium ${mapStatusEnumToColor(project.status)}`}
++                        >
++                          {getStatusIcon(project.status)}
++                          <span>{getStatusLabel(project.status)}</span>
++                        </div>
++                      )}
+                       {project.proposalCount > 1 && (
+                         <span className="text-xs text-gray-500 sm:hidden">
+                           {project.proposalCount}
+diff --git a/src/app/(main)/(with-nav)/teams/_components/TeamView.tsx b/src/app/(main)/(with-nav)/teams/_components/TeamView.tsx
+index f1796be..0cbbddc 100644
+--- a/src/app/(main)/(with-nav)/teams/_components/TeamView.tsx
++++ b/src/app/(main)/(with-nav)/teams/_components/TeamView.tsx
+@@ -11,14 +11,15 @@ import {
+   AlertDialogTitle,
+   AlertDialogTrigger,
+ } from "@/components/ui/shadcn/alert-dialog";
++import { Badge } from "@/components/ui/shadcn/badge";
+ import { Button } from "@/components/ui/shadcn/button";
+ import {
+   Card,
+   CardContent,
+-  CardDescription,
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/shadcn/card";
++import { Input } from "@/components/ui/shadcn/input";
+ import { Skeleton } from "@/components/ui/shadcn/skeleton";
+ import { BackendRouteTargets } from "@/constants/routes/Backend";
+ import type { UserTeamSummary } from "@/types/api/v1/teams/user/GET";
+@@ -28,31 +29,133 @@ import { getProjectsQueryOptions } from "@/utils/api/functions/query/projects/ge
+ import { getTeamMembersQueryOptions } from "@/utils/api/functions/query/teams/getTeamMembers";
+ import { useMutation, useQuery } from "@tanstack/react-query";
+ import {
+-  BuildingIcon,
++  CheckIcon,
++  CopyIcon,
+   Eye,
+   EyeOff,
+   LogOutIcon,
+   Trash2Icon,
+   UsersIcon,
+ } from "lucide-react";
+-import { useState } from "react";
++import { useSession } from "next-auth/react";
++import { useState, type ReactNode } from "react";
++import { toast } from "sonner";
+ import { UpdateTeamForm } from "./UpdateTeamForm";
+ 
+ interface TeamViewProps {
+   teamId: string;
+   team: UserTeamSummary;
++  /** Number of projects the team works on (shown in the header) */
++  projectCount?: number;
++  /** Project rows with "Manage" buttons, shown inside the header card */
++  projectsSlot?: ReactNode;
++  /** Submitted proposals card, shown between members and the danger zone */
++  proposalsSlot?: ReactNode;
+ }
+ 
+-export const TeamView: React.FC<TeamViewProps> = ({ teamId, team }) => {
++/** "Siriporn Kulprasert" -> "SK", "john@x.com" -> "J" */
++const getInitials = (nameOrEmail: string) => {
++  const words = nameOrEmail
++    .replace(/\[.*?\]/g, "") // ignore tags like "[TEST]"
++    .replace(/@.*/, "")
++    .trim()
++    .split(/\s+/)
++    .filter(Boolean);
++  if (words.length === 0) return "?";
++  return words
++    .slice(0, 2)
++    .map((word) => word[0]?.toUpperCase())
++    .join("");
++};
++
++/** Team password with a short explanation, show/hide and copy buttons */
++const TeamPasswordBox = ({ password }: { password?: string }) => {
++  const [showPassword, setShowPassword] = useState(false);
++  const [copied, setCopied] = useState(false);
++
++  const handleCopy = async () => {
++    if (!password) return;
++    try {
++      await navigator.clipboard.writeText(password);
++      setCopied(true);
++      toast.success("Team password copied");
++      setTimeout(() => setCopied(false), 2000);
++    } catch {
++      toast.error("Could not copy the password");
++    }
++  };
++
++  return (
++    <Card>
++      <CardHeader>
++        <CardTitle>Team password</CardTitle>
++        <p className="text-muted-foreground text-sm">
++          Share this password with classmates so they can join your team.
++        </p>
++      </CardHeader>
++      <CardContent className="flex flex-col gap-2 sm:flex-row sm:items-center">
++        <code className="bg-background flex-1 rounded-md border px-3 py-2 font-mono text-sm break-all">
++          {showPassword
++            ? password
++            : "•".repeat(Math.max(password?.length || 8, 8))}
++        </code>
++        <div className="flex gap-2">
++          <Button
++            type="button"
++            variant="outline"
++            size="sm"
++            onClick={() => setShowPassword((value) => !value)}
++            aria-label={showPassword ? "Hide password" : "Show password"}
++          >
++            {showPassword ? (
++              <EyeOff className="mr-2 size-4" />
++            ) : (
++              <Eye className="mr-2 size-4" />
++            )}
++            {showPassword ? "Hide" : "Show"}
++          </Button>
++          <Button
++            type="button"
++            variant="outline"
++            size="sm"
++            onClick={handleCopy}
++            disabled={!password}
++          >
++            {copied ? (
++              <CheckIcon className="mr-2 size-4" />
++            ) : (
++              <CopyIcon className="mr-2 size-4" />
++            )}
++            {copied ? "Copied" : "Copy"}
++          </Button>
++        </div>
++      </CardContent>
++    </Card>
++  );
++};
++
++const dangerButtonClass =
++  "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive";
++
++export const TeamView: React.FC<TeamViewProps> = ({
++  teamId,
++  team,
++  projectCount,
++  projectsSlot,
++  proposalsSlot,
++}) => {
++  const { data: session } = useSession();
+   const { data: membersData, isLoading: isMembersLoading } = useQuery(
+     getTeamMembersQueryOptions({ teamId }),
+   );
+-
+-  const { data: projectsData, isLoading: isProjectsLoading } = useQuery(
++  const { data: projectsData } = useQuery(
+     getProjectsQueryOptions({ params: {} }),
+   );
++
+   const project = projectsData?.data?.find((p) => p.teamId === teamId);
+   const isProjectArchived = project?.status === "ARCHIVED";
++  const members = membersData?.data ?? [];
++  const memberCount = members.length;
+ 
+   const leaveTeamMutation = useMutation({
+     mutationFn: leaveTeam,
+@@ -80,15 +183,11 @@ export const TeamView: React.FC<TeamViewProps> = ({ teamId, team }) => {
+     },
+   });
+ 
+-  const [showPassword, setShowPassword] = useState(false);
+-
+-  const handleLeaveTeam = () => {
+-    leaveTeamMutation.mutate({ teamId });
+-  };
++  // The user has to type the team name before deleting
++  const [deleteConfirmText, setDeleteConfirmText] = useState("");
++  const canConfirmDelete = deleteConfirmText.trim() === team.name;
+ 
+-  const handleDeleteTeam = () => {
+-    deleteTeamMutation.mutate({ teamId });
+-  };
++  const canLeave = !isMembersLoading && memberCount > 1 && !isProjectArchived;
+ 
+   return (
+     <div className="space-y-6">
+@@ -98,165 +197,99 @@ export const TeamView: React.FC<TeamViewProps> = ({ teamId, team }) => {
+           disabled.
+         </div>
+       )}
++
++      {/* 1. Team name + members */}
+       <Card>
+         <CardHeader>
+-          <div className="flex items-start justify-between">
+-            <div className="space-y-2">
+-              <CardTitle className="flex items-center gap-2">
+-                {isProjectsLoading ? (
+-                  <span className="bg-muted size-5 animate-pulse rounded-full" />
+-                ) : project?.type === "COMPANY_DEFINED" ? (
+-                  <BuildingIcon className="size-5" />
+-                ) : (
+-                  <UsersIcon className="size-5" />
+-                )}
+-                {team.name}
+-              </CardTitle>
+-              <CardDescription>
+-                Password:{" "}
+-                <span
+-                  className="inline-block align-middle font-mono"
+-                  style={{
+-                    minWidth: `${Math.max(team.password?.length || 8, 8)}ch`,
+-                  }}
+-                >
+-                  {showPassword
+-                    ? team.password
+-                    : "*".repeat(team.password?.length || 8)}
+-                </span>
+-                <button
+-                  type="button"
+-                  aria-label={showPassword ? "Hide password" : "Show password"}
+-                  onClick={() => setShowPassword((v) => !v)}
+-                  className="text-muted-foreground hover:text-foreground ml-2 inline-flex items-center align-middle focus:outline-none"
+-                  style={{ verticalAlign: "middle" }}
+-                >
+-                  {showPassword ? (
+-                    <EyeOff className="size-4" />
+-                  ) : (
+-                    <Eye className="size-4" />
++          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
++            <div className="flex min-w-0 items-center gap-3">
++              <div className="bg-primary text-primary-foreground flex size-12 shrink-0 items-center justify-center rounded-xl text-xl font-bold">
++                {getInitials(team.name).charAt(0)}
++              </div>
++              <div className="min-w-0 space-y-1.5">
++                <CardTitle className="text-xl break-words">
++                  {team.name}
++                </CardTitle>
++                <div className="flex flex-wrap gap-1.5">
++                  <Badge variant="secondary">
++                    {isMembersLoading
++                      ? "… members"
++                      : `${memberCount} member${memberCount === 1 ? "" : "s"}`}
++                  </Badge>
++                  {projectCount !== undefined && projectCount > 1 && (
++                    <Badge variant="secondary">
++                      {projectCount} project{projectCount === 1 ? "" : "s"}
++                    </Badge>
+                   )}
+-                </button>
+-              </CardDescription>
++                </div>
++              </div>
+             </div>
+-            <div className="flex gap-2">
++            <div className="shrink-0">
+               <UpdateTeamForm team={team} />
+-              {!isMembersLoading &&
+-                (membersData?.data?.length ?? 0) > 1 &&
+-                !isProjectArchived && (
+-                  <AlertDialog>
+-                    <AlertDialogTrigger asChild>
+-                      <Button variant="outline" size="sm">
+-                        <LogOutIcon className="mr-2 size-4" />
+-                        Leave Team
+-                      </Button>
+-                    </AlertDialogTrigger>
+-                    <AlertDialogContent>
+-                      <AlertDialogHeader>
+-                        <AlertDialogTitle>
+-                          Are you sure you want to leave this team?
+-                        </AlertDialogTitle>
+-                        <AlertDialogDescription>
+-                          This action cannot be undone. You will lose access to
+-                          all team resources and will need to join again to
+-                          regain access.
+-                        </AlertDialogDescription>
+-                      </AlertDialogHeader>
+-                      <AlertDialogFooter>
+-                        <AlertDialogCancel>Cancel</AlertDialogCancel>
+-                        <AlertDialogAction
+-                          onClick={handleLeaveTeam}
+-                          disabled={leaveTeamMutation.isPending}
+-                        >
+-                          {leaveTeamMutation.isPending
+-                            ? "Leaving..."
+-                            : "Leave Team"}
+-                        </AlertDialogAction>
+-                      </AlertDialogFooter>
+-                    </AlertDialogContent>
+-                  </AlertDialog>
+-                )}
+-              {!isProjectArchived && (
+-                <AlertDialog>
+-                  <AlertDialogTrigger asChild>
+-                    <Button variant="destructive" size="sm">
+-                      <Trash2Icon className="mr-2 size-4" />
+-                      Delete Team
+-                    </Button>
+-                  </AlertDialogTrigger>
+-                  <AlertDialogContent>
+-                    <AlertDialogHeader>
+-                      <AlertDialogTitle>
+-                        Are you absolutely sure?
+-                      </AlertDialogTitle>
+-                      <AlertDialogDescription>
+-                        This action cannot be undone. This will permanently
+-                        delete your team and remove all associated data.
+-                      </AlertDialogDescription>
+-                    </AlertDialogHeader>
+-                    <AlertDialogFooter>
+-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
+-                      <AlertDialogAction
+-                        onClick={handleDeleteTeam}
+-                        disabled={deleteTeamMutation.isPending}
+-                      >
+-                        {deleteTeamMutation.isPending
+-                          ? "Deleting..."
+-                          : "Delete Team"}
+-                      </AlertDialogAction>
+-                    </AlertDialogFooter>
+-                  </AlertDialogContent>
+-                </AlertDialog>
+-              )}
+             </div>
+           </div>
+         </CardHeader>
+-      </Card>
+-
+-      <Card>
+-        <CardHeader>
+-          <CardTitle>Team Members</CardTitle>
+-          <CardDescription>
+-            {isMembersLoading
+-              ? "Loading members..."
+-              : membersData?.data?.length
+-                ? `${membersData.data.length} member${membersData.data.length > 1 ? "s" : ""}`
+-                : "No members yet"}
+-          </CardDescription>
+-        </CardHeader>
+-        <CardContent>
++        <CardContent className="space-y-3">
++          <p className="text-muted-foreground text-sm font-medium">
++            Team members
++          </p>
+           {isMembersLoading ? (
+             <div className="space-y-3">
+-              <Skeleton className="h-16 w-full" />
+-              <Skeleton className="h-16 w-full" />
+-              <Skeleton className="h-16 w-full" />
++              <Skeleton className="h-14 w-full" />
++              <Skeleton className="h-14 w-full" />
++              <Skeleton className="h-14 w-full" />
+             </div>
+-          ) : membersData?.data?.length ? (
+-            <div className="space-y-3">
+-              {membersData.data.map((member) => (
+-                <div
+-                  key={member.id}
+-                  className="flex items-center justify-between rounded-md border p-4"
+-                >
+-                  <div className="flex items-center gap-3">
+-                    <div className="bg-primary/10 flex size-10 items-center justify-center rounded-full">
+-                      <UsersIcon className="text-primary size-5" />
++          ) : memberCount ? (
++            <ul className="space-y-2">
++              {members.map((member) => {
++                const displayName = member.name?.trim() || member.email;
++                const showEmail = displayName !== member.email;
++                const isMe = session?.user?.id === member.id;
++                const roleBadges =
++                  member.role === "owner" || isMe ? (
++                    <>
++                      {member.role === "owner" && (
++                        <Badge variant="secondary">Team lead</Badge>
++                      )}
++                      {isMe && <Badge variant="outline">You</Badge>}
++                    </>
++                  ) : null;
++                return (
++                  <li
++                    key={member.id}
++                    className="flex items-center gap-3 rounded-lg border p-3"
++                  >
++                    <div className="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
++                      {getInitials(displayName)}
+                     </div>
+-                    <div className="space-y-1">
+-                      <p className="font-medium">{member.name}</p>
+-                      <p className="text-muted-foreground text-sm">
+-                        {member.email}
++                    <div className="min-w-0 flex-1">
++                      <p className="truncate text-sm font-medium">
++                        {displayName}
+                       </p>
++                      {showEmail && (
++                        <p className="text-muted-foreground truncate text-xs">
++                          {member.email}
++                        </p>
++                      )}
++                      {/* Phones: badges go under the name so the name has room */}
++                      {roleBadges && (
++                        <div className="mt-1 flex flex-wrap gap-1 sm:hidden">
++                          {roleBadges}
++                        </div>
++                      )}
+                     </div>
+-                  </div>
+-                  {/* //todo: add role to member */}
+-                  {/* <Badge variant="outline">{member.role}</Badge> */}
+-                </div>
+-              ))}
+-            </div>
++                    {roleBadges && (
++                      <div className="hidden shrink-0 gap-1 sm:flex">
++                        {roleBadges}
++                      </div>
++                    )}
++                  </li>
++                );
++              })}
++            </ul>
+           ) : (
+             <div className="text-muted-foreground py-8 text-center">
+-              <UsersIcon className="mx-auto mb-2 size-12" />
++              <UsersIcon className="mx-auto mb-2 size-10" />
+               <p>No team members yet</p>
+               <p className="text-sm">
+                 Share your team password to invite members
+@@ -265,6 +298,130 @@ export const TeamView: React.FC<TeamViewProps> = ({ teamId, team }) => {
+           )}
+         </CardContent>
+       </Card>
++
++      {/* 2. Password (to invite classmates) */}
++      <TeamPasswordBox password={team.password} />
++
++      {/* 3. Your project */}
++      {projectsSlot}
++
++      {/* 4. Proposals */}
++      {proposalsSlot}
++
++      {/* 5. Danger zone (last, so it is hard to hit by accident) */}
++      {!isProjectArchived && (
++        <Card className="border-destructive/30">
++          <CardHeader>
++            <CardTitle className="text-destructive text-base">
++              Danger zone
++            </CardTitle>
++          </CardHeader>
++          <CardContent className="divide-y">
++            {canLeave && (
++              <div className="flex flex-col gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between">
++                <div>
++                  <p className="text-sm font-medium">Leave team</p>
++                  <p className="text-muted-foreground text-sm">
++                    You will need the team password to join again.
++                  </p>
++                </div>
++                <AlertDialog>
++                  <AlertDialogTrigger asChild>
++                    <Button
++                      variant="outline"
++                      size="sm"
++                      className={`shrink-0 ${dangerButtonClass}`}
++                    >
++                      <LogOutIcon className="mr-2 size-4" />
++                      Leave team
++                    </Button>
++                  </AlertDialogTrigger>
++                  <AlertDialogContent>
++                    <AlertDialogHeader>
++                      <AlertDialogTitle>Leave {team.name}?</AlertDialogTitle>
++                      <AlertDialogDescription>
++                        You will lose access to all team resources and will need
++                        the team password to join again.
++                      </AlertDialogDescription>
++                    </AlertDialogHeader>
++                    <AlertDialogFooter>
++                      <AlertDialogCancel>Cancel</AlertDialogCancel>
++                      <AlertDialogAction
++                        onClick={() => leaveTeamMutation.mutate({ teamId })}
++                        disabled={leaveTeamMutation.isPending}
++                      >
++                        {leaveTeamMutation.isPending
++                          ? "Leaving..."
++                          : "Leave team"}
++                      </AlertDialogAction>
++                    </AlertDialogFooter>
++                  </AlertDialogContent>
++                </AlertDialog>
++              </div>
++            )}
++            <div
++              className={`flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${canLeave ? "pt-4" : ""}`}
++            >
++              <div>
++                <p className="text-sm font-medium">Delete team</p>
++                <p className="text-muted-foreground text-sm">
++                  Permanently deletes the team for all members. This cannot be
++                  undone.
++                </p>
++              </div>
++              <AlertDialog
++                onOpenChange={(open) => {
++                  if (!open) setDeleteConfirmText("");
++                }}
++              >
++                <AlertDialogTrigger asChild>
++                  <Button
++                    variant="outline"
++                    size="sm"
++                    className={`shrink-0 ${dangerButtonClass}`}
++                  >
++                    <Trash2Icon className="mr-2 size-4" />
++                    Delete team
++                  </Button>
++                </AlertDialogTrigger>
++                <AlertDialogContent>
++                  <AlertDialogHeader>
++                    <AlertDialogTitle>Delete {team.name}?</AlertDialogTitle>
++                    <AlertDialogDescription>
++                      This permanently deletes the team for all{" "}
++                      {memberCount || ""} members and cannot be undone. Type{" "}
++                      <span className="text-foreground font-semibold">
++                        {team.name}
++                      </span>{" "}
++                      to confirm.
++                    </AlertDialogDescription>
++                  </AlertDialogHeader>
++                  <Input
++                    value={deleteConfirmText}
++                    onChange={(e) => setDeleteConfirmText(e.target.value)}
++                    placeholder={team.name}
++                    aria-label="Type the team name to confirm"
++                  />
++                  <AlertDialogFooter>
++                    <AlertDialogCancel>Cancel</AlertDialogCancel>
++                    <AlertDialogAction
++                      onClick={() => deleteTeamMutation.mutate({ teamId })}
++                      disabled={
++                        !canConfirmDelete || deleteTeamMutation.isPending
++                      }
++                      className="bg-destructive hover:bg-destructive/90 text-white"
++                    >
++                      {deleteTeamMutation.isPending
++                        ? "Deleting..."
++                        : "Delete team"}
++                    </AlertDialogAction>
++                  </AlertDialogFooter>
++                </AlertDialogContent>
++              </AlertDialog>
++            </div>
++          </CardContent>
++        </Card>
++      )}
+     </div>
+   );
+ };
+diff --git a/src/app/(main)/(with-nav)/teams/page.tsx b/src/app/(main)/(with-nav)/teams/page.tsx
+index 882b3e7..04f7d5a 100644
+--- a/src/app/(main)/(with-nav)/teams/page.tsx
++++ b/src/app/(main)/(with-nav)/teams/page.tsx
+@@ -8,12 +8,16 @@ import {
+   CardHeader,
+   CardTitle,
+ } from "@/components/ui/shadcn/card";
++import { FrontendRoutes } from "@/constants/routes/Frontend";
+ import type { UserTeamSummary } from "@/types/api/v1/teams/user/GET";
+ import { getUserTeamQueryOptions } from "@/utils/api/functions/query/teams/getUserTeam";
+ import { useQuery } from "@tanstack/react-query";
+ import { useSession } from "next-auth/react";
+ import Link from "next/link";
+-import { ManageProjectSection } from "../_components/ManageProjectSection";
++import {
++  ManageProjectSection,
++  getTeamProjects,
++} from "../_components/ManageProjectSection";
+ import { ProjectList } from "./_components/ProjectList";
+ import { TeamEmptyState } from "./_components/TeamEmptyState";
+ import { TeamView } from "./_components/TeamView";
+@@ -70,7 +74,15 @@ export default function TeamsPage() {
+     }
+ 
+     if (studentTeam) {
+-      return <TeamView teamId={studentTeam.id} team={studentTeam} />;
++      return (
++        <TeamView
++          teamId={studentTeam.id}
++          team={studentTeam}
++          projectCount={getTeamProjects(studentTeam).length}
++          projectsSlot={<ManageProjectSection team={studentTeam} />}
++          proposalsSlot={renderProposals()}
++        />
++      );
+     }
+ 
+     if (session?.user?.userType === "STUDENT") {
+@@ -88,26 +100,42 @@ export default function TeamsPage() {
+     );
+   };
+ 
+-  const renderProposals = () => {
+-    if (!proposals.length) {
+-      return (
+-        <div className="bg-card text-card-foreground flex flex-col gap-6 rounded-xl border px-4 py-6 shadow-sm">
+-          <h2 className="text-xl font-semibold">No Submitted Proposals</h2>
+-          <p className="text-muted-foreground">
+-            Your team has not submitted any proposals yet. Start collaborating
+-            and submit your first proposal!
+-          </p>
+-        </div>
+-      );
+-    }
+-
++  function renderProposals() {
+     return (
+-      <div className="bg-card text-card-foreground flex flex-col gap-4 rounded-xl border px-4 py-6 shadow-sm">
+-        <h2 className="text-xl font-semibold">Submitted Proposals</h2>
+-        <ProjectList proposals={proposals} />
+-      </div>
++      <Card>
++        <CardHeader>
++          <CardTitle className="flex items-center gap-2">
++            Submitted proposals
++            {proposals.length > 0 && (
++              <Badge variant="secondary">{proposals.length}</Badge>
++            )}
++          </CardTitle>
++        </CardHeader>
++        <CardContent>
++          {proposals.length ? (
++            <ProjectList proposals={proposals} />
++          ) : (
++            <div className="flex flex-col gap-3 rounded-lg border border-dashed p-4 sm:flex-row sm:items-center sm:justify-between">
++              <div>
++                <p className="text-sm font-medium">No proposals yet</p>
++                <p className="text-muted-foreground text-sm">
++                  Pick a project and submit a proposal link for your team.
++                </p>
++              </div>
++              <Button
++                variant="outline"
++                size="sm"
++                className="self-start sm:self-auto"
++                asChild
++              >
++                <Link href={FrontendRoutes.PROJECTS}>Browse projects</Link>
++              </Button>
++            </div>
++          )}
++        </CardContent>
++      </Card>
+     );
+-  };
++  }
+ 
+   const renderPrivilegedTeams = () => {
+     if (!privilegedTeams.length) {
+@@ -174,17 +202,9 @@ export default function TeamsPage() {
+         <h1 className="text-xl font-semibold">Teams</h1>
+       </div>
+ 
++      {/* Team header (with projects), members, proposals and danger zone */}
+       {renderStudentTeamContent()}
+ 
+-      {/* Manage Project Section - Only shown if user has an accepted proposal */}
+-      {studentTeam && (
+-        <div className="mt-5">
+-          <ManageProjectSection team={studentTeam} />
+-        </div>
+-      )}
+-
+-      {studentTeam && <div className="mt-5">{renderProposals()}</div>}
+-
+       {renderPrivilegedTeams()}
+     </div>
+   );
+diff --git a/src/components/navigation/ManageMyProjectButton.tsx b/src/components/navigation/ManageMyProjectButton.tsx
+index 17610d7..6abc7c3 100644
+--- a/src/components/navigation/ManageMyProjectButton.tsx
++++ b/src/components/navigation/ManageMyProjectButton.tsx
+@@ -52,10 +52,9 @@ export function ManageMyProjectButton({
+   const primaryAssignedProject =
+     assignedProjects[0] ?? studentTeam?.assignedProject;
+ 
++  // Always open the same project as "Your project" on the Teams page
+   const handleClick = () => {
+-    if (assignedProjects.length > 1) {
+-      router.push("/teams");
+-    } else if (primaryAssignedProject) {
++    if (primaryAssignedProject) {
+       try {
+         // Navigate to the manage project page for the assigned project
+         router.push(`/projects/${primaryAssignedProject.id}/milestones`);
+-- 
+2.34.1
+

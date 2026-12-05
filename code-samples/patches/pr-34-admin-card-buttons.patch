@@ -1,0 +1,161 @@
+From bc5c3b63cf447f2d77eac97c6e87fa4b1d6243bc Mon Sep 17 00:00:00 2001
+From: Phuwanai_Aphichitpongchai
+Date: Mon, 30 Nov 2026 20:46:24 +0700
+Subject: [PATCH] Fix/admin card button text (#34)
+
+---
+ src/app/(admin)/admin/projects/page.tsx       | 16 +++----
+ .../admin/AdminProjectMilestonesModal.tsx     |  4 +-
+ .../reviewers/AdminReviewerManagement.tsx     | 47 +++++++++----------
+ 3 files changed, 33 insertions(+), 34 deletions(-)
+
+diff --git a/src/app/(admin)/admin/projects/page.tsx b/src/app/(admin)/admin/projects/page.tsx
+index 8388568..87ebba7 100644
+--- a/src/app/(admin)/admin/projects/page.tsx
++++ b/src/app/(admin)/admin/projects/page.tsx
+@@ -2039,24 +2039,24 @@ export default function AdminProjectsPage() {
+                   </div>
+ 
+                   {/* Same buttons on every card, pinned to the bottom */}
+-                  <div className="mt-auto grid grid-cols-3 gap-2 pt-4">
++                  <div className="mt-auto grid grid-cols-2 gap-2 pt-4 xl:grid-cols-3 [&_button]:w-full [&_button]:min-w-0">
+                     <Button
+                       variant="outline"
+                       size="sm"
+                       onClick={() => exportProposalsMutation.mutate(project.id)}
+                       disabled={exportProposalsMutation.isPending}
+                     >
+-                      <Download className="mr-2 h-4 w-4" />
++                      <Download className="size-4" />
+                       {exportProposalsMutation.isPending
+                         ? "Exporting..."
+-                        : "Export CSV"}
++                        : "Export"}
+                     </Button>
+                     <GradingOverviewModal
+                       projectId={project.id}
+                       projectName={project.name}
+                       trigger={
+                         <Button variant="outline" size="sm">
+-                          <Award className="mr-2 h-4 w-4" />
++                          <Award className="size-4" />
+                           Grading
+                         </Button>
+                       }
+@@ -2069,7 +2069,7 @@ export default function AdminProjectsPage() {
+                     >
+                       <DialogTrigger asChild>
+                         <Button variant="outline" size="sm">
+-                          <Eye className="mr-2 h-4 w-4" />
++                          <Eye className="size-4" />
+                           View
+                         </Button>
+                       </DialogTrigger>
+@@ -2193,8 +2193,8 @@ export default function AdminProjectsPage() {
+                         disabled
+                         title="No milestones yet"
+                       >
+-                        <BarChartIcon className="mr-2 h-4 w-4" />
+-                        View Progress
++                        <BarChartIcon className="size-4" />
++                        Progress
+                       </Button>
+                     )}
+                     <EditProjectDialog
+@@ -2208,7 +2208,7 @@ export default function AdminProjectsPage() {
+                       onClick={() => handleDeleteProject(project.id)}
+                       disabled={deleteProjectMutation.isPending}
+                     >
+-                      <Trash2 className="mr-2 h-4 w-4" />
++                      <Trash2 className="size-4" />
+                       Delete
+                     </Button>
+                   </div>
+diff --git a/src/components/admin/AdminProjectMilestonesModal.tsx b/src/components/admin/AdminProjectMilestonesModal.tsx
+index 42fc670..d2a5fb0 100644
+--- a/src/components/admin/AdminProjectMilestonesModal.tsx
++++ b/src/components/admin/AdminProjectMilestonesModal.tsx
+@@ -50,8 +50,8 @@ export const AdminProjectMilestonesModal: React.FC<
+     <Dialog>
+       <DialogTrigger asChild>
+         <Button variant="outline" size="sm">
+-          <BarChartIcon className="mr-2 size-4" />
+-          View Progress
++          <BarChartIcon className="size-4" />
++          Progress
+         </Button>
+       </DialogTrigger>
+       <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto md:w-3/4 md:max-w-full">
+diff --git a/src/components/reviewers/AdminReviewerManagement.tsx b/src/components/reviewers/AdminReviewerManagement.tsx
+index 9b2cc88..8086632 100644
+--- a/src/components/reviewers/AdminReviewerManagement.tsx
++++ b/src/components/reviewers/AdminReviewerManagement.tsx
+@@ -281,42 +281,41 @@ export const AdminReviewerManagement: React.FC<
+         ) : (
+           <div className="space-y-3">
+             {reviewers.map((reviewer) => (
+-              <div
+-                key={reviewer.id}
+-                className="flex w-full flex-wrap items-center justify-between rounded-lg border p-3"
+-              >
+-                <div className="flex items-center gap-3">
+-                  <Avatar className="h-8 w-8">
++              <div key={reviewer.id} className="rounded-lg border p-3">
++                <div className="flex items-start gap-3">
++                  <Avatar className="h-8 w-8 shrink-0">
+                     <AvatarFallback>
+                       {reviewer.reviewerTeam?.name?.charAt(0) || "A"}
+                     </AvatarFallback>
+                   </Avatar>
+-                  <div>
+-                    <div className="font-medium">
++                  {/* Text uses the full width; the delete button sits on the badge row */}
++                  <div className="min-w-0 flex-1">
++                    <div className="font-medium break-words">
+                       {reviewer.reviewerTeam?.name || "Unknown Team"}
+                     </div>
+                     <div className="text-muted-foreground text-sm">
+                       Assigned by {reviewer.assignedByUser?.name || "Unknown"}{" "}
+                       on {new Date(reviewer.assignedAt).toLocaleDateString()}
+                     </div>
++                    <div className="mt-2 flex items-center justify-between gap-2">
++                      <Badge variant="secondary">ADVISORS</Badge>
++                      <Button
++                        variant="outline"
++                        size="sm"
++                        title="Remove advisor"
++                        onClick={() =>
++                          setRemoveTarget({
++                            id: reviewer.reviewerTeamId,
++                            name: reviewer.reviewerTeam?.name || "Unknown Team",
++                          })
++                        }
++                        disabled={removeMutation.isPending}
++                      >
++                        <TrashIcon className="h-4 w-4" />
++                      </Button>
++                    </div>
+                   </div>
+                 </div>
+-                <div className="flex items-center gap-2">
+-                  <Badge variant="secondary">ADVISORS</Badge>
+-                  <Button
+-                    variant="outline"
+-                    size="sm"
+-                    onClick={() =>
+-                      setRemoveTarget({
+-                        id: reviewer.reviewerTeamId,
+-                        name: reviewer.reviewerTeam?.name || "Unknown Team",
+-                      })
+-                    }
+-                    disabled={removeMutation.isPending}
+-                  >
+-                    <TrashIcon className="h-4 w-4" />
+-                  </Button>
+-                </div>
+               </div>
+             ))}
+           </div>
+-- 
+2.34.1
+
