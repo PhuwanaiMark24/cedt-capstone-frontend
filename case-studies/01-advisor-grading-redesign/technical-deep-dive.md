@@ -1,6 +1,6 @@
-# 05 · Technical deep dive
+# Technical deep dive: Advisor & Grading redesign
 
-[← Back to README](../README.md)
+[← Back to the case study](README.md)
 
 Three engineering decisions from the main PR, explained in my own words.
 The snippets are **simplified** to show the idea; they are not the production code.

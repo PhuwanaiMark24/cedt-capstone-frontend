@@ -27,4 +27,4 @@ Each patch shows exactly which lines I changed, including changes to existing fi
 | [`pr-34-admin-card-buttons.patch`](patches/pr-34-admin-card-buttons.patch) | #34 · Admin card button text overflow, delete button placement |
 | [`pr-40-advisor-grading-redesign.patch`](patches/pr-40-advisor-grading-redesign.patch) | #40 · Advisor redesign + grading completeness (19 files) |
 
-Explanations of the main decisions: [Technical deep dive](../docs/05-technical-deep-dive.md).
+Explanations of the main decisions: [Technical deep dive](../case-studies/01-advisor-grading-redesign/technical-deep-dive.md).
